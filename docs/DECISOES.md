@@ -1,10 +1,18 @@
 # Registro de Decisões
 
-Decisões de projeto com o porquê e a consequência. Ordem cronológica, numeração estável — uma decisão
-revogada é marcada como tal, nunca apagada nem renumerada.
+Decisões de produto e arquitetura com o porquê, a consequência e o que foi descartado no caminho. Este
+arquivo é **append-only**: ordem cronológica, numeração estável, entradas novas no fim. Uma decisão
+revogada é marcada como tal — nunca apagada, reescrita nem renumerada.
+
+Diferente de [STATUS.md](STATUS.md), que é snapshot do momento e vive sendo sobrescrito, aqui nada se
+perde. As regras completas de escrita estão em [CLAUDE.md](../CLAUDE.md); a de rotação por tamanho vale a
+partir de ~1500 linhas.
 
 Status: **vigente** · **superada** (substituída por outra decisão) · **provisória** (deliberadamente
 adotada para destravar, com revisão marcada).
+
+A partir de [D-027](#d-027), o cabeçalho traz data e hora. As entradas anteriores não foram reescritas para
+ganhá-la — a data delas é a do commit que as introduziu.
 
 ---
 
@@ -413,3 +421,38 @@ reconstruir o banco do zero sem rebaixar 1,97 GB.
 
 **Revisão.** Quando a Fase 2 fechar a avaliação, ou antes disso se alguma decisão passar a depender de
 acórdão publicado depois de agosto de 2026.
+
+---
+
+## D-027 — 2026-08-15 12:56 — Convenções de documentação: `STATUS.md` snapshot, `DECISOES.md` append-only · vigente
+
+**Contexto.** O projeto acumulou seis documentos em `docs/` sem regra explícita de quem escreve o quê,
+quando e em que formato. `STATUS.md` vinha misturando snapshot do momento com detalhe de fase concluída —
+duplicando tabelas de medição que já viviam em `plano-fase-1.md` §14 — e não havia instrução alguma para o
+Claude Code sobre onde ler o estado nem sobre registrar decisões sem que o usuário peça.
+
+**Decisão.** Adotar as convenções descritas em [CLAUDE.md](../CLAUDE.md), na raiz do repositório:
+`STATUS.md` é snapshot sobrescrito, com histórico curto e rolante de levas (`## Onde parou`, seguida de
+`## Onde parou (leva anterior, ...)`), mais `## Próxima tarefa` e `## Pendências abertas`; `DECISOES.md` é
+append-only, e toda decisão de produto ou arquitetura tomada durante uma tarefa entra aqui antes de a
+tarefa fechar, **mesmo sem pedido explícito**. Pendência resolvida é riscada com a data, não apagada. Datas
+e horas em horário de Brasília (UTC−3), lidas do ambiente na hora de escrever.
+
+**Por quê.** Separa o que envelhece do que não envelhece. Estado corrente tem prazo de validade e deve ser
+sobrescrito; decisão tem valor justamente por não ser reescrita — é o que permite responder "por que isto
+está assim" um ano depois sem depender da memória de ninguém. É a mesma disciplina que o produto exige do
+corpus: rastreabilidade de origem em vez de afirmação sem lastro.
+
+**Um desvio deliberado da convenção proposta.** Ela pedia entradas novas **no topo** do arquivo, com
+cabeçalho `## AAAA-MM-DD HH:MM — título`. Aqui elas continuam no **fim**, em ordem cronológica crescente e
+numeradas `D-NNN`, com a data e a hora acrescentadas ao cabeçalho. Motivo: o número é o identificador
+citado em comentários de código, mensagens de commit, `README.md`, `STATUS.md` e nos planos de fase — hoje
+são 26 entradas com dezenas de referências cruzadas, incluindo cadeias de supersedência (D-009→D-017,
+D-012→D-022). Inverter a ordem manteria os números, mas a ordem de leitura deixaria de bater com a ordem de
+dependência entre decisões, que é como elas foram escritas e são lidas. O ganho da convenção — achar o
+recente rápido — já vem do número mais alto ser o mais novo.
+
+**Consequência.** O formato do cabeçalho fica misto: D-001 a D-026 sem hora, D-027 em diante com hora.
+É o preço de não reescrever entrada antiga, que é a regra que dá valor ao arquivo. `STATUS.md` encolheu de
+150 para 85 linhas: as tabelas de medição da Fase 1 saíram de lá e ficaram só em `plano-fase-1.md`, sem
+perda de informação.
