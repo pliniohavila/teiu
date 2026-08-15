@@ -11,7 +11,7 @@ Decisões tomadas para destravar o plano. Todas são reversíveis; onde a revers
 |---|---|---|
 | 1 | ✅ **Recorte temporal: 2022 em diante** (~1,84 GB brutos, ~1,43 GB de texto limpo) — *confirmado* | Barata — é parâmetro de configuração. Ampliar é rodar a ingestão em mais arquivos do manifesto. |
 | 2 | **Prefixo contextual determinístico**, montado por template a partir dos metadados. Sem LLM na ingestão. | Barata — o campo é recalculável. Contextual Retrieval com LLM fica como upgrade (§ Upgrades adiados). |
-| 3 | **Embedding com modelo aberto rodando local**, em CPU | **Cara** — trocar de modelo exige re-embeddar o corpus. Mitigado pelo desenho do schema (§ Modelo de dados). |
+| 3 | **Embedding com modelo aberto rodando local** — ~~em CPU~~ **na GPU da máquina** ([plano-fase-2.md §2.8](plano-fase-2.md)) | **Deixou de ser cara.** Re-embeddar o corpus inteiro custa 1h19 na RTX 3050, contra as 36,5 h projetadas em CPU. Somado ao desenho do schema (§ Modelo de dados), trocar de modelo virou operação de rotina. |
 | 4 | **PostgreSQL único** com `pgvector` + `tsvector`. Sem Elasticsearch, Redis, MinIO ou orquestrador. | Barata na direção de acrescentar; o schema não impede migrar a busca para outro motor depois. |
 | 5 | **Python + FastAPI**, com a interface web servida pelo mesmo processo via templates + HTMX | Barata — a API é a mesma nos dois casos. |
 | 6 | LLM externo entra em **dois pontos apenas**: derivação de linhas de entendimento (JUR05/08) e validação de tese (JUR15) | — |
@@ -29,7 +29,7 @@ que bloqueie o início.
 | Download do manifesto e dos CSVs | Local | — |
 | Parsing, limpeza de HTML, normalização | Local | — |
 | Chunking + prefixo determinístico | Local | — |
-| Geração de embeddings (ingestão e consulta) | **Local** | — |
+| Geração de embeddings (ingestão e consulta) | **Local — na GPU** | — |
 | Armazenamento, índices, busca híbrida, filtros | **Postgres** | — |
 | `grounding_score` | Local (comparação de strings) | — |
 | Exportação DOCX/PDF/JSON, ABNT | Local | — |
@@ -148,6 +148,12 @@ um índice parcial, sem migrar dados nem reprocessar texto — e permite rodar d
 comparar. A dimensão do vetor fica presa ao tipo da coluna; modelo de dimensão diferente exige uma segunda
 tabela, que é justamente por isso que ela é pequena e isolada.
 
+> O `vector(768)` deste esboço não sobreviveu à medição: a Fase 2 o troca por `halfvec`, que ocupa metade
+> do espaço sem perda medida — e nasce em **duas** tabelas, uma por dimensão, porque comparar 384 contra
+> 768 deixou de ser hipótese depois que a GPU derrubou o custo do embedding. Ver
+> [plano-fase-2.md §2.6, §2.8 e §4](plano-fase-2.md). O resto do bloco acima também descreve o esboço, e
+> não o schema aplicado — o corrente está em `migrations/`.
+
 **`char_inicio` / `char_fim` no chunk.** É o que torna JUR07 verificável de verdade: a citação não é só
 "veio deste acórdão", é "está exatamente nestes offsets desta seção", e a interface consegue destacar o
 trecho no inteiro teor.
@@ -227,13 +233,22 @@ Detalhada em [plano-fase-1.md](plano-fase-1.md), com as medições que corrigira
 
 ### Fase 2 — Busca híbrida e API *(JUR02, JUR03, JUR04)*
 
+Detalhada em [plano-fase-2.md](plano-fase-2.md), com as medições que corrigiram quatro premissas desta
+seção — entre elas a de que a perna lexical seria só `ts_rank_cd`, e a de que embeddar o corpus inteiro
+caberia no orçamento desta máquina.
+
 - [ ] Serviço local de embedding, isolado atrás de uma interface (para permitir troca).
-- [ ] Embedding do corpus e das consultas.
-- [ ] Busca híbrida: `ts_rank_cd` sobre `tsv` + distância de cosseno no `pgvector`, fundidas por RRF.
+- [ ] Embedding do corpus e das consultas. *(Na GPU, em `fp16`: 251 chunks/s contra 9,3 em CPU, o que põe
+  o corpus inteiro em 1h19 — plano-fase-2.md §2.8. Armazenado em `halfvec`; a dimensão, 384 ou 768, sai
+  da avaliação e não do custo.)*
+- [ ] Busca híbrida: perna lexical com seleção de termos por raridade + distância de cosseno no
+  `pgvector`, fundidas por RRF. *(`ts_rank_cd` sobre todos os lexemas da consulta casa 97% do corpus e
+  leva 142 s — plano-fase-2.md §2.3.)*
 - [ ] Filtros por processo, relator, data, colegiado, tipo de processo — SQL puro, combináveis com a busca.
 - [ ] Endpoints REST e paginação.
 - [ ] **Avaliação automática** contra a Jurisprudência Selecionada; pesos da fusão ajustados por essa
-  métrica.
+  métrica. *(São 2.423 teses no recorte, 100% casadas com o banco; a perna lexical sozinha já recupera
+  ~57% no top-20 — é essa a linha de base que a fusão tem de bater.)*
 - [ ] **Entrega:** busca funcionando com recall medido, não presumido.
 
 ### Fase 3 — Interface web
@@ -285,7 +300,7 @@ Registrados aqui para não virarem dívida esquecida.
 |---|---|---|
 | **Contextual Retrieval com LLM** | Se a avaliação da Fase 2 mostrar recall insuficiente com o prefixo determinístico | ~US$ 450 no recorte 2022+, metade com Batch API |
 | **Embedding via API comercial** | Se o modelo aberto ficar atrás em português jurídico na métrica da Fase 2 | ~US$ 9 no recorte 2022+ |
-| **Re-ranking dos top-K** | Se a precisão no topo for o gargalo | Cross-encoder local: zero |
+| **Re-ranking dos top-K** | Se a precisão no topo for o gargalo — e a sondagem de [plano-fase-2.md §2.4](plano-fase-2.md) já indica que é: recall@20 de 57% contra recall@1 de 8% | Cross-encoder local: zero em dinheiro, mas some com o orçamento de latência da consulta |
 | **Ampliar recorte para 1992** | Quando houver demanda por jurisprudência histórica | Só disco e tempo de indexação |
 | **JUR09–13** (divergência persistida, supersedência, timeline) | Ao entrar o segundo tribunal | — |
 | **JUR17–19** (legislação e cross-reference) | Fonte ainda não definida | — |

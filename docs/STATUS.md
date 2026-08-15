@@ -1,144 +1,133 @@
 # Status
 
-*Atualizado em 15/08/2026.*
+> Snapshot do momento, não histórico. Sobrescrito a cada "atualizar status".
+> Detalhe de fase concluída vive no plano da fase, não aqui.
+> Histórico de levas anteriores a "Onde parou": `git log`, [DECISOES.md](DECISOES.md).
 
-**Fase atual:** Fase 1 concluída. Próxima: Fase 2 (busca híbrida e API).
+**Última atualização:** 2026-08-15 14:57
+**Commit:** c6425cd — D-026: suspender a atualização diária; corpus congelado em 14/08/2026
 
-**O corpus está congelado na publicação do TCU de 14/08/2026**, por decisão
-([D-026](DECISOES.md#d-026)): a atualização diária não foi agendada, e `./teiu atualizar` roda sob demanda.
+## Onde parou
 
----
+**Fase 2 planejada**, em [plano-fase-2.md](plano-fase-2.md), e um [glossário](glossario.md) novo para os
+termos do projeto em linguagem comum. Esta leva não mexeu em código: mediu antes de planejar, e as
+medições derrubaram quatro premissas do plano de desenvolvimento — e depois uma quinta derrubou três do
+próprio plano da fase.
 
-## Onde estamos
-
-| Fase | Estado |
+| O que se supunha | O que foi medido |
 |---|---|
-| 0 — Fundação e medição | ✅ concluída |
-| 1 — Ingestão completa e modelo de dados | ✅ concluída (cron suspenso por [D-026](DECISOES.md#d-026)) |
-| 2 — Busca híbrida e API | ⬜ próxima |
-| 3 — Interface web | ⬜ |
-| 4 — Linhas de entendimento (JUR05/06/08) | ⬜ |
-| 5 — Validação de teses (JUR15) | ⬜ |
-| 6 — Exportação e citação (JUR20/21) | ⬜ |
+| "~111 MB de pares consulta→documento" na Jurisprudência Selecionada | **2.423 teses** no recorte 2022+ (17.754 no arquivo inteiro) — mas **100% casadas** com o banco por número/ano/colegiado |
+| Perna lexical é `ts_rank_cd` sobre o `tsv` | `OR` dos lexemas da consulta casa **97,7% do corpus** e leva **142 s**. Com os 8 termos mais raros: 0,86 s e **recall@20 de 57%** |
+| Embedding do corpus é etapa de horas | **36,5 h** em CPU (384 dim) — e depois **1 h 19 min na GPU**, ver abaixo |
+| "~13 GB de banco, `maintenance_work_mem` folgado" | A máquina tem **7,6 GB de RAM** — e o Windows tem 15,8, ver Pendências |
+| "Modelo aberto rodando local, **em CPU**" ([D-003](DECISOES.md)) | **A máquina tem uma RTX 3050 e o WSL2 já a enxerga.** 251 chunks/s em `fp16` contra 9,32 em CPU — **27×** |
 
-Detalhe de cada fase em [plano-desenvolvimento.md](plano-desenvolvimento.md); o da Fase 1, com as medições
-que a orientaram e o resultado, em [plano-fase-1.md](plano-fase-1.md).
+Dois achados governam o plano. O primeiro: **a busca lexical sozinha já recupera 57% no top-20** (60
+consultas, ±6 pontos) — a perna vetorial deixa de ser premissa e passa a ser incremento que precisa se
+justificar contra um número que já existe. O segundo: **a GPU**, encontrada no fim da leva, que derrubou
+três decisões do plano recém-escrito — o recorte de seções para economizar tempo, o "pool" de
+experimentação, e a escolha da dimensão do vetor por custo. Todas as três existiam por causa das 36,5
+horas que deixaram de existir. **A fase inteira passa de ~23 h a ~8 h, e uma volta de comparação custa 3
+horas** — que é o que permite responder [D-002](DECISOES.md) e [D-019](DECISOES.md) por medição.
 
----
+Segue de pé, porque a placa não muda nenhum dos dois: `ts_rank_cd` não tem suporte de índice, e 38,3% dos
+chunks passam do limite de 512 tokens do modelo — o alvo de 1.800 caracteres de [D-019](DECISOES.md) foi
+escolhido em caracteres, e o modelo cobra em tokens.
 
-## O que está no banco
+O plano propõe onze decisões (P-1 a P-11, → D-028 a D-038), a registrar em [DECISOES.md](DECISOES.md)
+conforme forem implementadas — mesma disciplina da Fase 1, onde a decisão vira entrada quando existe
+verificação, não quando existe intenção. Árvore de código intocada desde `c6425cd`.
 
-**Recorte 2022+ completo, carregado e chunkado.**
+## Onde parou (leva anterior, 2026-08-15 12:55)
+
+Esta leva não mexeu em código: adotou as **convenções de documentação** descritas em
+[CLAUDE.md](../CLAUDE.md). `docs/STATUS.md` passa a ser um snapshot sobrescrito, com histórico curto e
+rolante de levas; `docs/DECISOES.md` fica explicitamente append-only. A convenção genérica pedia entradas
+de decisão no topo do arquivo, com data e hora no cabeçalho — aqui elas continuam no fim, em ordem
+cronológica e numeradas `D-NNN`, porque o número é citado em código, commits e nos demais documentos.
+O desvio e o porquê estão registrados em [D-027](DECISOES.md).
+
+O trabalho em si está no ponto do commit `c6425cd`, árvore limpa: **Fase 1 concluída**, recorte 2022+
+carregado, chunkado e verificado. O corpus está **congelado na publicação do TCU de 14/08/2026** por
+decisão ([D-026](DECISOES.md)) — a atualização diária não foi agendada, e `./teiu atualizar` roda sob
+demanda. Nada nas fases 2 a 5 depende de corpus fresco, e um corpus estável é melhor base de comparação
+enquanto a Fase 2 ajusta chunking e modelo de embedding.
 
 | | |
 |---|---:|
-| Acórdãos | **102.303** |
-| Período | 19/01/2022 a 11/08/2026 |
+| Acórdãos | **102.303** (19/01/2022 a 11/08/2026) |
 | Seções | 217.779 |
-| Texto limpo | 1,48 bilhão de caracteres |
-| Chunks (`c2-a1800-s1`) | **1.224.449** |
+| Chunks (`c2-a1800-s1`) | **1.224.449** — mediana 1.593 |
 | Ocupação | 6,78 GB |
+| CSVs em `dados/` | 1,97 GB |
 
-Por ano: 2022 — 22.458 · 2023 — 28.518 · 2024 — 21.654 · 2025 — 18.577 · 2026 — 11.096 (ano em curso).
+Gates da fase, todos verdes: `./teiu verificar` confere dez invariantes em varredura completa (2m29s, zero
+divergências), a segunda execução de `./teiu atualizar` é no-op em 4 segundos sem baixar bytes, e os 39
+testes passam. As medições que orientaram a fase e o que elas corrigiram do plano estão em
+[plano-fase-1.md §14](plano-fase-1.md); as decisões D-018 a D-026, em [DECISOES.md](DECISOES.md).
 
----
+## Onde parou (leva anterior, 2026-08-15 12:52)
 
-## O que está funcionando
+Fase 1 inteira, em dois commits (`7675df5`, `c6425cd`): carga incremental por registro, chunking com
+offsets exatos, prefixo determinístico, atualização diária com trava de execução, `./teiu verificar` e
+`./teiu construir`. Três descobertas mudaram o plano — o ETag do TCU não sinaliza mudança de conteúdo
+([D-023](DECISOES.md)), o planner degradava o chunking em 10× depois de um `TRUNCATE`
+([D-025](DECISOES.md)), e o banco fechou em 6,78 GB contra os 4,5 GB projetados, por causa do TOAST. Na
+mesma leva, as dependências saíram de `vendor/` para um virtualenv em `.venv` ([D-017](DECISOES.md)) e o
+plano de desenvolvimento ganhou caixas de progresso por fase.
 
-Reproduzível do zero por um comando (`./teiu construir`), sobre a base da Fase 0:
+## Próxima tarefa
 
-- Postgres 16 com `pgvector`, `unaccent` e `pg_trgm`, na porta 5434, e configuração `pt_unaccent`.
-- Leitura do manifesto do TCU, download com cache, parsing do CSV, limpeza de HTML.
-- **Carga incremental por registro** ([D-022](DECISOES.md#d-022)): novo insere, intacto não é tocado,
-  alterado reprocessa, removido some.
-- **Chunking com offsets exatos** ([D-019](DECISOES.md#d-019)/[D-020](DECISOES.md#d-020)), versionado e
-  re-executável sem tocar na ingestão ([D-018](DECISOES.md#d-018)).
-- **Prefixo contextual determinístico**, indexado com peso menor que o corpo ([D-021](DECISOES.md#d-021)).
-- **Atualização diária** com política de download ([D-023](DECISOES.md#d-023)), trava de execução
-  ([D-024](DECISOES.md#d-024)) e isolamento de falha por arquivo.
-- **`./teiu verificar`**: dez invariantes conferidas em varredura completa, não em amostra.
-- 39 testes; os de chunking, prefixo e limpeza sem banco, os de diff contra o Postgres.
+- **Executar a Fase 2** pela ordem de [plano-fase-2.md §15](plano-fase-2.md): o que se mede sem embedding
+  vem antes, não mais por custo, e sim porque a etapa 4 é a régua contra a qual tudo depois é julgado.
+- Etapas 1 a 4 — migração `004_busca.sql`, carga da Jurisprudência Selecionada, localização do gold de
+  trecho, `lexema_df` e a perna lexical com seleção por raridade — **não dependem de nenhuma decisão em
+  aberto**. Terminam no recall@20 lexical puro sobre as 2.423 teses.
+- Depois, embedding e índice no corpus inteiro (~1 h 50 min), fusão, e as voltas de comparação de 3 horas
+  que fecham a dimensão do vetor, o alvo de chunk e o prefixo.
 
----
+## Pendências abertas
 
-## Números medidos na Fase 1
+- **Atualização diária não agendada** ([D-026](DECISOES.md)). O mecanismo está pronto e verificado; falta a
+  linha no `crontab`. O recorte envelhece a partir de 14/08/2026, e **2026 é o ano mais afetado** — tem
+  11.096 acórdãos contra 18.577 em 2025, porque o ano está em curso. Toda afirmação sobre jurisprudência
+  recente carrega essa data de corte. Retomar é uma linha, e a primeira execução recupera todo o intervalo,
+  porque o diff é por registro e não por janela de tempo.
+- ~~Caracteres por token e tempo de embedding em CPU nunca foram medidos~~ — resolvido em 2026-08-15
+  ([plano-fase-2.md §2.5](plano-fase-2.md)): **3,81 caracteres por token**, 484 tokens por chunk, e
+  9,32 chunks/s em CPU com modelo de 384 dimensões. A estimativa antiga de 3,5 estava 8% baixa. A caixa da
+  Fase 0 continua marcada como estava; não mexi na marcação de fase fechada.
+- **38,3% dos chunks passam de 512 tokens** e serão truncados pelo modelo de embedding. O texto além do
+  corte continua visível para a perna lexical e some para a vetorial — assimetria que a fusão herdaria sem
+  reportar. Tratada em [plano-fase-2.md §2.5](plano-fase-2.md) e no risco correspondente; é o que põe o
+  alvo de chunk de [D-019](DECISOES.md) de volta em discussão.
+- **A Fase 5 contava com a súmula como âncora de `consolidado`, e nenhuma das 2.423 teses do recorte traz
+  `NUMSUMULA`.** O vínculo terá de vir do arquivo de súmulas — 800 KB, no mesmo manifesto, ainda não
+  baixado.
+- O CSV da Jurisprudência Selecionada (112 MB) foi baixado só para medir, fora de `dados/`. A etapa 1 da
+  Fase 2 o baixa de novo pelo caminho versionado; leva 25 segundos.
+- **O WSL2 está limitado a 7,6 GB de RAM porque não há `.wslconfig`** — a máquina Windows tem 15,8 GB, e o
+  padrão do WSL é reservar metade. **Não é para mexer agora**: com 5,5 GB disponíveis, a alavanca mais
+  direta é subir `shared_buffers` de 128 MB para 1 GB, que não exige tocar no WSL. O `.wslconfig` fica
+  como reserva, com dois gatilhos registrados em [plano-fase-2.md §14.1](plano-fase-2.md) — e exige
+  `wsl --shutdown`, que derruba os containers.
+- **Ambiente de desenvolvimento: fica no WSL, decidido.** A GPU funciona lá dentro (medido), o projeto
+  está no disco nativo do Linux a 4,0 GB/s, e o Docker no Windows rodaria dentro do WSL de qualquer forma.
+  Migrar custaria o `./teiu`, o `cron` e os caminhos de arquivo, em troca de nada que tenha sobrevivido à
+  medição.
+- **A GPU não está configurada no projeto** — foi medida num ambiente descartável. Entrar de verdade é
+  `requirements-ml.txt` com o `--index-url` da compilação CUDA do PyTorch (~3,5 GB contra ~800 MB da de
+  CPU), na etapa 5 da fase. Nada precisa ser instalado no Windows: o driver e as bibliotecas já estão lá,
+  e o WSL2 já os expõe.
+- **[D-003](DECISOES.md) diz "rodando local, em CPU", e essa parte da frase está errada** desde a medição
+  de hoje. A decisão de fundo (modelo aberto, local, sem rede no caminho da busca) continua inteira. Fica
+  para D-038 registrar a correção, em vez de reescrever D-003 — o arquivo é append-only.
+- **Os CSVs em `dados/` (1,97 GB) devem ser preservados**: são eles que reconstroem o banco do zero sem
+  rebaixar nada do TCU.
+- ~~Dependências em `vendor/` em vez de virtualenv~~ — resolvido em 2026-08-15 ([D-017](DECISOES.md));
+  `vendor/` foi removido do disco.
 
-| Métrica | Projetado | **Medido** |
-|---|---:|---:|
-| Acórdãos no recorte | ~101.000 | **102.303** |
-| Chunks | ~0,9 mi | **1.224.449** |
-| Tamanho mediano do chunk | 1.800 | **1.593** |
-| Banco ao fim da fase | ~4,5 GB | **6,78 GB** |
-| CSVs do recorte | 1,84 GB | **1,97 GB** |
-
-A contagem de acórdãos ficou a 1,3% da projeção da Fase 0. As outras duas erraram, e por motivos que valia
-a pena descobrir agora: `ceil(n/alvo)` subestima chunks porque o empacotamento fecha antes do alvo, e a
-conta de espaço ignorava o TOAST da tabela de chunks. Detalhe em [plano-fase-1.md §14](plano-fase-1.md).
-
-### Desempenho
-
-| Operação | Tempo |
-|---|---:|
-| Carga de um ano novo (~420 MB) | 44–50 s |
-| **Diff de um ano sem mudança** | **3 s** |
-| Chunking do recorte | ~10 min (2.000 chunks/s) |
-| Verificação das invariantes | 2m29s |
-| **`atualizar` sem nada para fazer** | **4 s, zero bytes** |
-
-Os 3 segundos não estavam previstos e mudam o custo do cron: a limpeza de HTML só roda em registro novo ou
-alterado, então o diff de um ano intacto é leitura de CSV mais um sha256 por registro. O gargalo do cron
-passa a ser o download, não o processamento.
-
-### Achado estrutural, agora na escala inteira
-
-O perfil bimodal se confirma: **73.364 acórdãos de relação contra 28.939 deliberações com fundamentação**
-(71,7% / 28,3%). E os chunks se concentram onde a deliberação está — `RELATORIO` e `VOTO` somam **80,8%**
-deles, vindos de 28% dos documentos. É a confirmação de que a Fase 4 deve priorizar esse recorte, e não o
-corpus inteiro.
-
----
-
-## O que a Fase 1 deixou de fora, e por quê
-
-**Atualização diária suspensa** ([D-026](DECISOES.md#d-026)). O mecanismo está pronto e verificado; o que
-não existe é o agendamento. Consequência a não esquecer: o recorte envelhece a partir de 14/08/2026, e
-**2026 é o ano mais afetado** — tem 11.096 acórdãos contra 18.577 em 2025, porque o ano está em curso. Toda
-afirmação sobre jurisprudência recente carrega essa data de corte.
-
-Retomar é uma linha, e a primeira execução recupera todo o intervalo — o diff é por registro, não por
-janela de tempo:
-
-```cron
-30 6 * * * cd /home/senhor/teiu && ./teiu atualizar >> relatorios/atualizacao.log 2>&1
-```
-
-Até lá, `./teiu atualizar` continua disponível sob demanda. Os CSVs em `dados/` (1,97 GB) devem ser
-preservados: são eles que reconstroem o banco do zero sem rebaixar nada.
-
-**Caracteres por token e tempo de embedding em CPU** continuam sem medição — dependem do tokenizer do
-modelo, que só é escolhido na Fase 2. A estimativa de 3,5 caracteres por token segue não verificada. O que
-a Fase 1 entrega para essa conta é o denominador: **1.224.449 chunks**, mediana de 1.593 caracteres.
-
-*(A caixa correspondente na Fase 0 está marcada, mas essa medição nunca aconteceu — ver o registro da
-própria Fase 0 acima. Não mexi na marcação de uma fase fechada.)*
-
----
-
-## Próximo passo
-
-**Fase 2** — serviço local de embedding atrás de uma interface, embedding do corpus, busca híbrida
-(`ts_rank_cd` sobre o `tsv` já pronto + cosseno no `pgvector`, fundidos por RRF), filtros e endpoints REST.
-E a avaliação automática contra a Jurisprudência Selecionada ([D-011](DECISOES.md#d-011)), que é o que
-fecha as duas decisões provisórias em aberto: o prefixo determinístico ([D-002](DECISOES.md#d-002)) e o
-alvo de chunk ([D-019](DECISOES.md#d-019)).
-
-Dimensionamento a considerar: 1,22 milhão de vetores de 768 dimensões são ~3,6 GB, mais o índice HNSW —
-que precisa de `maintenance_work_mem` folgado para não construir em disco. Projeção de ~13 GB de banco ao
-fim da Fase 2.
-
----
-
-## Decisões suas ainda em aberto
+### Decisões suas, ainda em aberto
 
 Nenhuma bloqueia a Fase 2.
 

@@ -9,9 +9,11 @@ V1: **TCU**, acórdãos de **2022 em diante**, via API e interface web.
 
 | Documento | Conteúdo |
 |---|---|
+| [docs/glossario.md](docs/glossario.md) | **Os termos do projeto em português comum** — leia primeiro se algum jargão travar |
 | [docs/STATUS.md](docs/STATUS.md) | Estado atual — comece por aqui |
 | [docs/plano-desenvolvimento.md](docs/plano-desenvolvimento.md) | Fases, modelo de dados, riscos |
-| [docs/plano-fase-1.md](docs/plano-fase-1.md) | Detalhe da fase corrente: chunking, diff incremental, cron |
+| [docs/plano-fase-2.md](docs/plano-fase-2.md) | Detalhe da fase corrente: busca híbrida, avaliação e API |
+| [docs/plano-fase-1.md](docs/plano-fase-1.md) | Fase 1, concluída: chunking, diff incremental, atualização |
 | [docs/DECISOES.md](docs/DECISOES.md) | Decisões de projeto, com o porquê |
 | [docs/referencias-externas.md](docs/referencias-externas.md) | Fontes de dados e documentação externa |
 | [docs/analise-jurisprudencial.md](docs/analise-jurisprudencial.md) | Requisitos (JUR01–JUR21) |

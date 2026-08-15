@@ -1,0 +1,1097 @@
+# Plano da Fase 2 — Busca híbrida, avaliação e API
+
+*Escrito em 15/08/2026, depois de fechada a Fase 1.*
+
+Detalha a Fase 2 de [plano-desenvolvimento.md](plano-desenvolvimento.md): *busca híbrida e API (JUR02,
+JUR03, JUR04)*. Entrega prevista: **busca funcionando com recall medido, não presumido.**
+
+O corpus está congelado na publicação de 14/08/2026 ([D-026](DECISOES.md)), o que é condição de trabalho
+desta fase e não um acidente: tudo aqui é comparação entre configurações, e uma base que se move
+introduziria variação que não é a que se quer medir.
+
+---
+
+## 1. Critério de pronto
+
+A fase termina quando estas seis afirmações forem verificáveis por comando:
+
+1. `./teiu buscar "texto livre"` devolve trechos com a âncora completa de JUR07 — acórdão, colegiado,
+   relator, data, seção, offsets e trecho literal — e `GET /busca` devolve exatamente o mesmo.
+2. Filtros de processo, relator, intervalo de datas, colegiado, tipo de processo e seção combinam entre si
+   e com a busca. Intervalo é parametrizável, não fixo em N anos (JUR03).
+3. `./teiu avaliar` produz recall@k e MRR contra a Jurisprudência Selecionada, com corpus, versão de
+   chunking, modelo e parâmetros de fusão carimbados no relatório — repetível.
+4. Existe número medido para: tempo de embedding, tamanho do índice, latência p50/p95 de cada perna e da
+   fusão.
+5. As duas decisões provisórias que a Fase 1 deixou em aberto — o prefixo determinístico
+   ([D-002](DECISOES.md)) e o alvo de 1.800 caracteres ([D-019](DECISOES.md)) — são respondidas com
+   números, confirmadas ou revistas.
+6. Toda resposta da API continua satisfazendo a invariante da Fase 1: o trecho devolvido é literalmente
+   `secao.texto[char_inicio:char_fim]`. `./teiu verificar` ganha essa conferência no caminho da busca.
+
+O que a fase **não** faz: interface web (Fase 3), nenhuma chamada de LLM (Fases 4 e 5), nenhuma exportação
+(Fase 6). E não promete que as duas pernas da busca cubram exatamente o mesmo material — ver P-3.
+
+---
+
+## 2. Medições novas, feitas para escrever este plano
+
+Oito verificações contra a base de avaliação, contra o corpus e contra a máquina. **Quatro derrubam
+premissas do plano de desenvolvimento**, e a oitava derruba três das minhas.
+
+> **Ordem de leitura.** §2.1 a §2.7 foram escritas supondo que o embedding rodaria em CPU, porque foi
+> assim que a Fase 0 e o plano de desenvolvimento sempre trataram o assunto ([D-003](DECISOES.md) diz "em
+> CPU" com todas as letras). **§2.8 mostra que esta máquina tem uma GPU, e que ela funciona** — o que
+> reduz o custo do embedding em ~27× e reordena a fase. Os números de CPU de §2.5 continuam aqui porque
+> são verdadeiros e porque a máquina de destino pode não ter placa; mas as decisões de §3 são tomadas
+> sobre §2.8.
+
+### 2.1 O conjunto de avaliação é bem menor do que "111 MB" sugere ⚠️
+
+[D-011](DECISOES.md) descreve a Jurisprudência Selecionada como "~111 MB de pares consulta→documento". Os
+111 MB são reais; o número de pares, não. Baixado e contado:
+
+| | |
+|---|---:|
+| Teses no arquivo inteiro (1992–2026) | **17.754** |
+| Teses com `ANOACORDAO` ≥ 2022 | **2.423** (13,6%) |
+| Acórdãos distintos que elas citam | **2.169** |
+| Mapeados para o banco por `(num, ano, colegiado)` | **2.169 — 100%, sem ambiguidade** |
+| Chunks nesses 2.169 acórdãos | **131.958** |
+
+Os 111 MB vêm do `EXCERTO`, cuja mediana é de 7.452 caracteres. O `ENUNCIADO` — que é a consulta — tem
+mediana de 377.
+
+Duas consequências. A primeira é boa: o casamento é **perfeito**, 2.169 de 2.169, sem chave ambígua — a
+tripla número/ano/colegiado identifica acórdão no TCU, e o recorte 2022+ contém todos os que a base
+seleciona. A segunda é de dimensionamento: 2.423 consultas é um conjunto de avaliação decente, mas é
+pequeno o bastante para que a estratificação importe. Ele não é uma amostra aleatória do corpus:
+
+| Colegiado | Teses | Corpus |
+|---|---:|---:|
+| Plenário | 1.209 (49,9%) | 13.434 acórdãos (13,1%) |
+| Primeira Câmara | 663 (27,4%) | 48.284 (47,2%) |
+| Segunda Câmara | 551 (22,7%) | 40.585 (39,7%) |
+
+O Plenário está **quatro vezes sobre-representado**. É esperado — a seleção editorial busca o que forma
+entendimento —, mas significa que recall medido nesse conjunto é recall em jurisprudência editorialmente
+selecionada, não em "qualquer acórdão do TCU". A distinção precisa aparecer no relatório de avaliação, não
+só aqui.
+
+Nenhuma das 2.423 teses tem `NUMSUMULA` preenchido, e 158 são marcadas como `PARADIGMATICO`. O primeiro
+número interessa à Fase 5, que contava com a súmula como âncora de `consolidado`: no recorte, esse vínculo
+vem vazio e terá de ser buscado no arquivo de súmulas, que é outro download.
+
+### 2.2 O `EXCERTO` casa com o corpus — em pedaços, não inteiro ✅
+
+Pendência nº 6 de [referencias-externas.md](referencias-externas.md): saber se o HTML embutido impede
+casar o `EXCERTO` com o inteiro teor. Medido em 300 teses de 2022+, com quatro sondas literais de 80
+caracteres por excerto, extraídas a 20%, 40%, 60% e 80% do texto limpo:
+
+| Resultado | Teses | |
+|---|---:|---:|
+| As quatro sondas casam literalmente | 157 | 52,3% |
+| Casa em parte (uma a três sondas) | 141 | 47,0% |
+| Nenhuma sonda casa | **2** | **0,7%** |
+| O excerto inteiro é uma fatia contígua | 0 | 0% |
+
+Isto é: **a limpeza de HTML da Fase 1 é compatível com a da base de teses** — o texto bate caractere a
+caractere. O que não bate é a contiguidade: o `EXCERTO` é uma montagem editorial, com rótulos ("Voto:"),
+elisões e trechos costurados de pontos distintos do documento. Por isso 47% casam parcialmente e nenhum
+casa inteiro.
+
+Onde as sondas caem, quando caem:
+
+| Seção | Sondas | Participação nos chunks do corpus |
+|---|---:|---:|
+| **VOTO** | 887 | 17,9% |
+| RELATORIO | 224 | **62,9%** |
+| ACORDAO | 18 | 13,8% |
+| DECLARACAOVOTO · VOTOMINISTROREVISOR · VOTOCOMPLEMENTAR · SUMARIO | 25 | 0,6% |
+
+**78% do que a base seleciona está no `VOTO`, que é 18% dos chunks; e o `RELATORIO`, que é 63% dos chunks,
+responde por 20% das sondas.**
+
+Enquanto o embedding custava 36,5 horas, esta medição sustentava deixar o `RELATORIO` de fora da perna
+vetorial. §2.8 tirou o custo da mesa e P-3 foi reescrita — mas o número continua importando por outro
+motivo, que não some: **o gabarito de [D-011](DECISOES.md) mede a busca no `VOTO` muito melhor do que no
+resto do documento**, porque é de lá que o TCU extrai tese. É a advertência que §11 obriga a repetir em
+todo relatório.
+
+### 2.3 A perna lexical não funciona como está escrita no plano ⚠️
+
+O plano de desenvolvimento diz: "`ts_rank_cd` sobre `tsv` + distância de cosseno no `pgvector`, fundidas
+por RRF". A primeira metade não sobrevive ao contato com o corpus.
+
+Uma tese tomada ao acaso vira 41 lexemas. Com todos eles em `OR`:
+
+| | |
+|---|---:|
+| Chunks que casam | **1.196.567 de 1.224.449 — 97,7%** |
+| Tempo só para contá-los | 3,2 s |
+| Tempo para ordenar por `ts_rank_cd` e devolver 20 acórdãos | **142,0 s** |
+| Posição do acórdão correto | **fora do top-20** |
+
+O motivo é estrutural e não tem conserto por ajuste: **`ts_rank_cd` não tem suporte de índice.** O GIN
+resolve o `@@`; o ranqueamento é calculado linha a linha sobre tudo que casou. Uma consulta em linguagem
+natural, que é o caso de uso de JUR02, casa quase o corpus inteiro.
+
+Há um agravante que é obra nossa. O prefixo contextual de [D-002](DECISOES.md) põe em **todo** chunk as
+palavras "Acórdão", "sessão", "processo", "Rel.", "TCU", "trecho" e "seção". Medido num levantamento de
+`ts_stat` sobre 3% dos chunks (36.834 chunks, 144.564 lexemas distintos), sete lexemas aparecem em 100%
+deles:
+
+```
+trech · sessa · acorda · seca · tcu   36.834 / 36.834
+process · rel                         36.829 / 36.834
+```
+
+Qualquer consulta jurídica contém pelo menos um deles. O prefixo, que existe para ajudar a recuperação,
+é também o que garante que a perna lexical ingênua varra o corpus todo. O peso `B` de
+[D-021](DECISOES.md) resolve o *ranqueamento*, não o *casamento*: peso baixo não impede a linha de entrar
+na conta.
+
+### 2.4 Com seleção por raridade, a perna lexical fica utilizável — e sozinha já recupera 57% ✅
+
+Mesma consulta, mesmo corpus, mudando só a seleção de termos: mantidos apenas os *K* lexemas mais raros do
+`ENUNCIADO` segundo a tabela de frequência amostrada, ordenado por `ts_rank_cd` e agrupado por acórdão.
+60 teses sorteadas de 2022+, busca sobre os 1.224.449 chunks:
+
+| *K* | mediana | p90 | recall@1 | recall@5 | **recall@20** | MRR |
+|---:|---:|---:|---:|---:|---:|---:|
+| **8** | **0,86 s** | 3,73 s | 8,3% | 28,3% | **56,7%** | 0,184 |
+| 12 | 3,09 s | 9,21 s | 10,0% | 26,7% | **58,3%** | 0,187 |
+| 20 | 19,33 s | 46,29 s | 6,7% | 30,0% | **56,7%** | 0,183 |
+
+Três leituras, e as três mudam o plano.
+
+**Existe linha de base, e ela é alta.** Só com o `tsvector` que a Fase 1 já construiu — sem um único
+embedding, sem uma hora de CPU — **57% das teses recuperam o acórdão de origem no top-20**. Com 60
+consultas o erro padrão é de ~6 pontos, então o número honesto é "entre 50% e 63%"; a etapa 4 de §15
+refaz a conta sobre as 2.423. Mas a ordem de grandeza está estabelecida, e **é contra ela que a perna
+vetorial terá de se justificar** — não contra zero, como o plano de desenvolvimento implicitamente supunha.
+
+**Mais termos não recuperam mais.** De *K*=8 para *K*=20, o recall não se move (56,7% → 56,7%) e a
+latência multiplica por 22. O sinal está inteiro nos poucos termos raros; os demais só acrescentam
+candidatos e custo. É o oposto exato da intuição que produziu o `OR` de todos os lexemas de §2.3.
+
+**A precisão no topo é ruim, e é aí que a perna vetorial deve entrar.** Recall@1 de 8% contra recall@20 de
+57% quer dizer que o documento certo quase sempre está no balaio e quase nunca no topo. Esse é o perfil
+clássico de quem precisa de fusão e, eventualmente, de re-ranking — e diz onde olhar: o ganho da Fase 2
+está em MRR e nDCG@10, não em recall@20.
+
+Falta latência: 0,86 s de mediana e 3,73 s de p90 ainda não são uma API. O teto de candidatos de §6 era a
+peça que faltava — e foi medido.
+
+**O teto de candidatos resolve, e resolve melhor do que encolher o corpus.** Mesmas 40 consultas, mesmos
+8 termos raros, três configurações:
+
+| Configuração | Mediana | p90 | **Pior caso** |
+|---|---:|---:|---:|
+| 2022+ — 1.224.449 chunks, sem teto | 1,56 s | 5,82 s | **13,72 s** |
+| 2024+ — 668.938 chunks, sem teto | 0,48 s | 1,81 s | 2,24 s |
+| **2022+ — 1.224.449 chunks, teto de 20.000 candidatos** | **0,28 s** | **0,42 s** | **0,45 s** |
+
+A leitura é direta: **cortar 45% do corpus deixa a busca 3,3× mais rápida; pôr um teto de candidatos e
+manter o corpus inteiro deixa 5,6× mais rápida.** A técnica vale mais que o tamanho da base — e é uma
+resposta útil para a pergunta, que sempre volta, de encolher o recorte temporal para ganhar desempenho.
+
+O que mais importa nessa tabela não é a mediana, é a última coluna. Sem teto, a pior consulta de 40 leva
+**13,7 segundos**; com teto, **0,45 s** — e a distância entre mediana e p90 quase desaparece. Uma busca
+que às vezes demora catorze segundos é uma busca quebrada, mesmo que a mediana seja boa.
+
+*O que ainda não foi medido, e não se deve esquecer:* o teto corta candidatos em ordem física, não em
+ordem de relevância — o Postgres para de procurar depois de 20.000 acertos, sem olhar quais. Nada garante
+que os melhores estavam nos primeiros 20.000. **A latência está resolvida; o efeito sobre o recall é a
+etapa 3 de §15.**
+
+### 2.5 Embedding em CPU custa dias, não horas ⚠️
+
+> **Superada em parte por §2.8.** Os números de velocidade desta seção valem para CPU, e a máquina tem
+> GPU — o que os torna o caminho de reserva, não o principal. **O que continua valendo integralmente é a
+> medição do tokenizer**, no fim da seção: 3,81 caracteres por token e 38,3% dos chunks truncados são
+> propriedades do modelo, e nenhuma placa de vídeo muda isso.
+
+A pendência aberta desde a Fase 0 — caracteres por token e tempo de embedding em CPU — fecha aqui, medida
+sobre 256 chunks reais sorteados do banco (prefixo + texto, média de 1.844 caracteres), com
+`sentence-transformers` em PyTorch, 8 threads:
+
+| Modelo | Dim | Params | chunks/s | **Recorte inteiro** | RSS |
+|---|---:|---:|---:|---:|---:|
+| `multilingual-e5-small` | 384 | 118 M | **9,32** | **36,5 h** | 1,35 GB |
+| `multilingual-e5-base` | 768 | 278 M | **3,25** | **104,7 h** | 1,97 GB |
+
+E o tokenizer, finalmente medido:
+
+| | |
+|---|---:|
+| **Caracteres por token** | **3,81** (a estimativa não verificada era 3,5) |
+| Tokens por chunk (mediana de 1.844 chars) | **484** |
+| **Chunks que passam do limite de 512 tokens** | **38,3%** |
+
+Três coisas saem daqui.
+
+**A primeira é o custo.** 36,5 horas de CPU para o modelo pequeno, 4,4 dias para o de 768 dimensões. É
+serviço de uma vez só e retomável — mas o desenho da fase supõe iterar chunking, prefixo e modelo contra a
+avaliação de [D-011](DECISOES.md), e nenhum laço de experimentação sobrevive a 36 horas por volta. Numa
+máquina sem GPU, é este número que obrigaria a inventar um recorte de experimentação.
+
+**A segunda é que não há atalho barato nesta máquina.** Quantização dinâmica em int8 pelas camadas
+`Linear` — que o AVX-512 VNNI deste processador deveria favorecer — deu **8,90 chunks/s**, ligeiramente
+*pior* que os 9,32 de fp32. E a escala com threads é fraca: 7,75 chunks/s com 4 threads, 9,32 com 8, e
+**8,69 com 16** — o trabalho é limitado por banda de memória, não por núcleos, e o *hyperthreading*
+atrapalha. Um caminho que ainda pode render — ONNX Runtime com int8 estático, ou OpenVINO — **não foi
+medido**, e depois de §2.8 deixou de ter urgência: só interessa se um dia o corpus precisar ser embeddado
+numa máquina sem placa.
+
+**A terceira é a mais sutil, e ninguém a tinha visto:** o alvo de 1.800 caracteres de
+[D-019](DECISOES.md) foi escolhido contra um orçamento de *caracteres*, e o modelo tem orçamento de
+*tokens*. A 3,81 caracteres por token, 512 tokens são ~1.950 caracteres — e **38,3% dos chunks passam
+disso e são truncados em silêncio**. O texto além do corte continua visível para a perna lexical, que lê o
+`tsv` inteiro, e é invisível para a perna vetorial. As duas pernas passariam a enxergar corpora
+diferentes, e a fusão RRF herdaria essa assimetria sem que nada no sistema a reportasse. Isso torna o alvo
+de chunk uma decisão da Fase 2, e não mais só um parâmetro herdado.
+
+### 2.6 A máquina tem 7,6 GB de RAM — e é isso que impõe o `halfvec` ⚠️
+
+[STATUS.md](STATUS.md) projetava "~13 GB de banco ao fim da Fase 2" e pedia "`maintenance_work_mem`
+folgado". Medido:
+
+| | |
+|---|---:|
+| CPU | Intel i7-11800H — 8 núcleos, 16 threads, AVX-512 VNNI |
+| **RAM total** | **7,6 GB** (4,7 livres, 2,0 de swap com 1,1 em uso) |
+| Disco livre | 937 GB |
+| Postgres | 16.15, **pgvector 0.8.6** |
+| `shared_buffers` · `work_mem` · `maintenance_work_mem` | 128 MB · 4 MB · **64 MB** |
+
+Não há folga a dar. 1,22 milhão de vetores de 768 dimensões em `float32` são 3,76 GB só de dados; o índice
+HNSW sobre eles passaria de 4,5 GB, e construí-lo exige que caibam em `maintenance_work_mem` sob pena de
+uma segunda passagem em disco. Numa máquina de 7,6 GB compartilhados com o próprio Postgres e com o
+processo de embedding, isso não acontece.
+
+A saída está toda dentro do pgvector 0.8.6, que suporta `halfvec` (ponto flutuante de 16 bits) tanto como
+tipo de coluna quanto como classe de operador de índice:
+
+| Configuração | Vetores | Índice HNSW (est.) | Cabe? |
+|---|---:|---:|---|
+| 768 `float32`, corpus inteiro | 3,76 GB | ~4,6 GB | **não** |
+| 768 `halfvec`, corpus inteiro | 1,88 GB | ~2,3 GB | apertado |
+| **384 `halfvec`, corpus inteiro** | **0,94 GB** | **~1,4 GB** | **sim** |
+
+A perda de precisão de `halfvec` é irrelevante para vetores normalizados comparados por cosseno — três
+casas decimais bastam para ordenar vizinhos —, e é reversível: o tipo da coluna muda com uma migração e um
+`UPDATE`, sem re-embeddar. (§2.8 acabou confirmando isso por outro caminho: os vetores calculados em `fp16`
+e em `fp32` têm cosseno de 0,9998 entre si.)
+
+**O que esta seção decide, depois de §2.8:** o formato, não a dimensão. `halfvec` é o que torna 768 viável
+e o que dá folga em 384. A escolha entre as duas dimensões passou a ser de qualidade — ver P-1.
+
+### 2.7 O custo está todo na ingestão: a consulta embedda em 20 ms ✅
+
+Latência de embeddar **uma** consulta, mediana de 30 execuções:
+
+| Modelo | Mediana | p90 |
+|---|---:|---:|
+| `multilingual-e5-small` | **20,1 ms** | 27,3 ms |
+| `multilingual-e5-base` | 61,3 ms | 76,8 ms |
+
+Confirma [D-003](DECISOES.md) pelo lado que importava: manter o modelo local tira a rede do caminho quente
+sem pôr nada de pesado no lugar. O orçamento de latência da busca é gasto no Postgres, não no modelo.
+
+### 2.8 A máquina tem uma GPU, o WSL enxerga ela, e isso muda tudo ⚠️
+
+O plano de desenvolvimento diz "modelo aberto rodando local, **em CPU**" desde a primeira versão
+([D-003](DECISOES.md)), e ninguém tinha perguntado se havia alternativa. Há:
+
+| | |
+|---|---|
+| Placa | **NVIDIA GeForce RTX 3050 Laptop**, 4 GB de VRAM (3,1 GB livres), *compute capability* 8.6 |
+| Driver / CUDA | 560.70 / 12.6, com `/dev/dxg` e `libcuda.so` presentes em `/usr/lib/wsl/lib` |
+| Acesso pelo WSL2 | **funciona** — `nvidia-smi` e `torch.cuda.is_available()` respondem de dentro do Linux |
+
+Nada precisou ser instalado no Windows. O que faltava era a compilação certa do PyTorch: eu havia
+instalado a de CPU. Medido sobre a mesma amostra de 512 chunks reais, lote de 32:
+
+| Modelo | Dim | CPU (8 threads) | GPU fp32 | **GPU fp16** | Ganho sobre CPU |
+|---|---:|---:|---:|---:|---:|
+| `multilingual-e5-small` | 384 | 9,32 /s | 84,3 /s | **251,3 /s** | **27×** |
+| `multilingual-e5-base` | 768 | 3,25 /s | 30,1 /s | **106,0 /s** | **33×** |
+
+Traduzido em tempo de parede, para o corpus inteiro de 1.224.449 chunks:
+
+| | CPU | **GPU fp16** |
+|---|---:|---:|
+| 384 dimensões | 36,5 h | **1 h 21 min** |
+| 768 dimensões | 104,7 h | **3 h 13 min** |
+
+**A meia-precisão é gratuita em qualidade, e isso foi conferido, não suposto.** Comparando os vetores de
+fp16 com os de fp32 nos mesmos 256 chunks: cosseno **mínimo de 0,999757**, e **98,9% dos dez vizinhos mais
+próximos são os mesmos**. Em troca, fp16 é 3× mais rápido e ocupa metade da VRAM.
+
+E a VRAM cabe com folga, que era a dúvida legítima numa placa de 4 GB dividida com a tela do Windows:
+
+| Configuração | Pico de VRAM | Livre na placa |
+|---|---:|---:|
+| 384 dim, fp16 | **407 MB** | 3,1 GB |
+| 768 dim, fp16 | **894 MB** | 3,1 GB |
+| 768 dim, fp32 | 1.734 MB | 3,1 GB |
+
+Latência de uma consulta na GPU: **8,9 ms**, contra 20,1 ms na CPU. Irrelevante para a decisão — as duas
+cabem no orçamento —, mas registra que a API não *precisa* da placa: pode embeddar consulta na CPU e
+deixar a GPU livre.
+
+**O que isto derruba, e é do meu próprio plano:**
+
+1. **A justificativa de custo para deixar o `RELATORIO` de fora acabou.** Eram 22,9 horas; passam a ser
+   **51 minutos**.
+2. **A justificativa para o pool de experimentação acabou.** Ele existia porque uma volta no corpus
+   inteiro custava 36,5 h; custa 1 h 21 min. A iteração pode acontecer em escala de produção, que é
+   sempre melhor — sem a ressalva de que "número de pool não vale para o relatório".
+3. **A escolha da dimensão deixa de ser econômica e passa a ser de qualidade.** 768 dimensões custavam
+   4,4 dias e agora custam pouco mais de três horas. O que ainda pesa contra elas é espaço e memória de
+   índice (§2.6), não tempo.
+
+**O que isto não muda:** a busca lexical (§2.3/§2.4) é trabalho de Postgres e não vê a placa; a construção
+do índice HNSW também não; e a truncagem a 512 tokens (§2.5) é limite do modelo, não de velocidade. Os três
+continuam de pé exatamente como estavam.
+
+---
+
+## 3. Decisões propostas
+
+A registrar em [DECISOES.md](DECISOES.md) conforme forem implementadas. Numeração seguindo D-027.
+
+> **P-11 foi escrita depois das outras dez, e é a que reordena a fase — vale lê-la primeiro.** P-1, P-3 e
+> P-4 já estão reescritas à luz dela; o texto que elas tinham quando o embedding custava 36,5 horas não
+> sobreviveu, e não havia por que preservá-lo: este plano ainda não tinha sido executado nem versionado.
+
+### P-1 (→ D-028) — A dimensão do vetor é decidida por qualidade, não por custo; `halfvec` de qualquer forma
+
+*Reescrita depois de §2.8.* Enquanto o embedding rodava em CPU, esta decisão era econômica: 384 dimensões
+custavam 36,5 h e 768 custavam 104,7 h, e não havia o que discutir. Com a GPU, são **1 h 21 min e 3 h
+13 min** — e três horas a mais, uma vez na vida, não decidem nada.
+
+O que sobra do lado do custo é espaço, e não é desprezível (§2.6):
+
+| | Vetores | Índice HNSW (est.) | Total | Na máquina de 7,6 GB |
+|---|---:|---:|---:|---|
+| **384 `halfvec`**, corpus inteiro | 0,94 GB | ~1,4 GB | ~2,3 GB | confortável |
+| **768 `halfvec`**, corpus inteiro | 1,88 GB | ~2,3 GB | ~4,2 GB | cabe, apertado — quer o `.wslconfig` de §14.1 |
+| 768 `float32`, corpus inteiro | 3,76 GB | ~4,6 GB | ~8,4 GB | não cabe |
+
+Então: **`halfvec` sempre** — é o que torna 768 viável e ainda economiza metade em 384, sem perda medida
+(§2.8 mostra cosseno de 0,9998 entre fp16 e fp32, e o mesmo argumento vale para o armazenamento). A
+dimensão, essa, sai da avaliação de [D-011](DECISOES.md): rodam-se os dois, e ganha quem recuperar melhor.
+
+Candidatos a medir, agora que o custo parou de excluir os maiores: `multilingual-e5-small` (384),
+`multilingual-e5-base` (768) e — só se os dois primeiros decepcionarem — `multilingual-e5-large` (1024,
+~10 h na GPU, e ~5,6 GB entre tabela e índice, o que exigiria decidir por espaço de novo).
+
+*Consequência.* [D-004](DECISOES.md) previa que dimensão diferente exige tabela separada. Como agora
+pretendemos rodar 384 e 768 de verdade, e não hipoteticamente, a migração já nasce com as **duas** tabelas
+— `chunk_embeddings_384` e `chunk_embeddings_768` —, em vez de descobrir isso no meio da comparação.
+
+### P-2 (→ D-029) — Prefixo de tarefa é responsabilidade do serviço de embedding
+
+A família E5 exige `query: ` nas consultas e `passage: ` nos documentos. Errar isso não quebra nada — só
+degrada a recuperação em silêncio, que é o pior modo de falha possível num sistema cuja premissa é
+medição.
+
+Por isso a interface tem **dois métodos**, não um:
+
+```python
+class Embeddador(Protocol):
+    nome: str        # rótulo gravado em chunk_embeddings.modelo
+    dimensao: int
+    def documentos(self, textos: list[str]) -> list[list[float]]: ...
+    def consulta(self, texto: str) -> list[float]: ...
+```
+
+A assimetria fica dentro da implementação, onde ela é do modelo, e não espalhada pelos chamadores. Um
+`EmbeddadorFalso` determinístico (hash → vetor) permite testar busca e fusão sem carregar 470 MB de pesos.
+
+### P-3 (→ D-030) — A perna vetorial cobre o corpus inteiro, menos o `QUORUM`
+
+*Reescrita depois de §2.8.* A versão anterior desta decisão deixava o `RELATORIO` de fora — 62,9% dos
+chunks — porque embeddá-lo custava 22,9 horas contra 20% das sondas de ouro de §2.2. Na GPU custa **51
+minutos**, e uma decisão de recorte que existia só para economizar tempo deixa de ter razão de ser.
+
+| Recorte | Chunks | GPU fp16, 384 dim |
+|---|---:|---:|
+| **Corpus inteiro menos `QUORUM`** | **1.195.698** | **1 h 19 min** |
+| *(só o `RELATORIO`, para referência)* | *769.840* | *51 min* |
+
+O `QUORUM` continua fora, e agora por um motivo que não é preço: são 28.751 chunks de lista de presença de
+ministros, com mediana de 199 caracteres. Não há tese ali para recuperar, e o que ele acrescenta ao espaço
+vetorial é ruído com a forma de um documento. Continua inteiramente buscável pela perna lexical, que é
+onde alguém procuraria "quem estava na sessão de tal dia" — e é o exemplo limpo da assimetria que P-3
+defende: **as duas pernas não precisam cobrir o mesmo material, cada uma cobre onde é boa.**
+
+*O que se ganha por não recortar.* O viés do conjunto de avaliação em direção ao `VOTO` (§2.2) deixa de
+ser um risco assumido e passa a ser apenas uma característica do gabarito. A consulta "que empresa foi
+contratada no processo X" — que quer o `RELATORIO` e que D-011 não mede — passa a ser atendida pelas duas
+pernas.
+
+### P-4 (→ D-031) — A iteração acontece no corpus inteiro; sem pool
+
+*Reescrita depois de §2.8, e é a decisão que mais mudou.* A versão anterior criava um "pool" — um recorte
+de ~100 mil chunks — porque uma volta completa custava 36,5 horas e seis comparações custariam nove dias.
+Com a GPU, uma volta completa custa **1 h 19 min**. Seis comparações são **oito horas**, e cabem numa noite.
+
+O pool sai do plano, e é um alívio: ele carregava um defeito que nenhuma disciplina consertava —
+**recall@20 medido em 100 mil chunks é maior que em 1,2 milhão**, porque o espaço de errar é doze vezes
+menor, e os dois números nunca conversariam entre si. Toda rodada agora produz um número comparável com
+todos os outros e com o da entrega.
+
+Uma volta completa de comparação, na GPU:
+
+| Etapa da volta | Tempo |
+|---|---:|
+| Rechunkar o corpus com outro alvo (se for o caso) | ~10 min |
+| Recalcular `lexema_df` | ~5 min |
+| Embeddar 1.195.698 chunks (384 dim, fp16) | **1 h 19 min** |
+| Construir o índice HNSW | 10–20 min |
+| Avaliar as 2.423 teses nas três configurações | ~1 h |
+| **Total** | **~3 h** |
+
+O que resta do raciocínio do pool, e continua valendo: **a varredura de pesos e de `k` da fusão não exige
+re-embeddar nada**. Ela roda sobre as listas já recuperadas, em segundos, e é por isso que §8 insiste em
+manter a fusão como função pura. A tabela `avaliacao_pool` da migração de §4 fica de fora.
+
+### P-5 (→ D-032) — Perna lexical por seleção de termos raros, com `lexema_df` materializada
+
+Resposta a §2.3. A consulta deixa de ser "todos os lexemas em `OR`" e passa a ser:
+
+```
+1. lexemas ← to_tsvector('pt_unaccent', consulta)
+2. descartar os de df acima do limiar (default: 5% do corpus)
+     — é o que elimina sozinho os sete lexemas universais do prefixo (§2.3)
+3. manter os K mais raros (default: K=10)
+4. OR entre eles, com teto de candidatos antes do ranqueamento
+5. ts_rank_cd sobre o conjunto limitado, agrupado por acórdão
+6. se sobrar nada: reintroduzir termos em ordem crescente de raridade até casar
+```
+
+`lexema_df (lexema text primary key, ndoc integer, atualizado_em timestamptz)` é preenchida por
+`ts_stat` sobre `acordao_chunks` e recalculada por `./teiu chunkar` ao fim — nunca por consulta.
+
+*Por quê a tabela e não a estatística do Postgres.* `pg_stats.most_common_elems` cobre só os lexemas mais
+comuns, que são exatamente os que não interessam. O que a seleção precisa é do df dos **raros**, e isso o
+planner não guarda.
+
+*Contingência declarada.* Se a seleção por raridade não puser a perna lexical abaixo de 300 ms no p95, a
+saída é uma extensão de BM25 real (`VectorChord-BM25` ou `pg_search`), que ranqueia pelo índice em vez de
+linha a linha. O custo é trocar a imagem `pgvector/pgvector:pg16` por uma que traga as duas extensões —
+continua sendo Postgres único, e a premissa 4 do plano de desenvolvimento sobrevive. Fica registrado como
+plano B com gatilho numérico, não como ideia solta.
+
+### P-6 (→ D-033) — Fusão RRF sobre chunks; agrupamento por acórdão só na apresentação
+
+```
+rrf(c) = Σ_perna  peso_perna / (k + posicao_perna(c)),   k = 60
+```
+
+A fusão opera sobre **chunks**, porque é o chunk que carrega os offsets de JUR07. O agrupamento por
+acórdão acontece depois, na montagem da resposta, com duas regras:
+
+- o acórdão é ordenado pelo **melhor** chunk, nunca pela soma — senão o acórdão de 2,5 milhões de
+  caracteres e 1.400 chunks vence por volume, que é exatamente o risco que a Fase 1 anotou para cá;
+- no máximo **três** chunks do mesmo acórdão por página de resultado.
+
+Pesos e `k` começam em 1,0/1,0 e 60, e são varridos sobre as listas já recuperadas (P-4). Que o RRF só
+use *posições* é o que o torna adequado aqui: `ts_rank_cd` e distância de cosseno não são comparáveis em
+escala, e nenhuma normalização entre eles seria defensável.
+
+### P-7 (→ D-034) — Filtro dentro de cada perna, nunca sobre o resultado fundido
+
+Filtrar depois da fusão é o erro clássico: pedir "Plenário, 2026" e receber vazio porque os 200
+recuperados eram todos de outro colegiado. Os filtros de JUR03 e JUR04 entram **dentro** de cada perna:
+
+- **lexical:** `WHERE tsv @@ q AND acordao_id IN (SELECT id FROM acordaos WHERE <filtros>)`.
+- **vetorial:** mesma restrição, com `hnsw.iterative_scan = 'relaxed_order'` (pgvector 0.8) para que o
+  índice continue devolvendo *k* resultados depois do filtro em vez de devolver menos.
+
+Se o filtro for seletivo o bastante (um processo, um relator num ano), o caminho mais rápido é ignorar
+os dois índices e varrer os chunks daquele conjunto de acórdãos — decisão do planner, que se mede com
+`EXPLAIN ANALYZE` na etapa 9 de §15.
+
+*Desnormalizar `data_sessao` e `colegiado` para `acordao_chunks`* — como `secao` já é hoje — resolveria o
+join de vez, ao custo de ~15 MB e de reescrever a tabela. **Não se faz por antecipação**: mede-se primeiro,
+e só entra se a medição pedir. É a mesma disciplina de [D-016](DECISOES.md), aplicada com a ordem certa.
+
+### P-8 (→ D-035) — O gold tem dois níveis: acórdão e trecho
+
+De §2.2. Duas métricas, porque medem coisas diferentes:
+
+| Nível | Gold | O que mede |
+|---|---|---|
+| **Acórdão** | `(NUMACORDAO, ANOACORDAO, COLEGIADO)` → `acordao_id`, 100% mapeado | a busca acha o documento certo |
+| **Trecho** | chunks que se sobrepõem aos offsets onde as sondas do `EXCERTO` casaram | o **chunking** é bom |
+
+O segundo é o que responde a [D-019](DECISOES.md), e não sai de nenhuma outra medição: se o alvo de 1.800
+estiver errado, é aqui que aparece — o trecho de ouro estará diluído num chunk grande demais ou partido
+entre dois.
+
+A localização do gold é uma função pura sobre o texto da seção (sondas → offsets), testável sem banco, e
+roda uma vez por tese; o resultado é gravado. As ~0,7% de teses sem nenhuma sonda casando entram no
+relatório como não-localizadas, e não são silenciosamente descartadas da conta.
+
+### P-9 (→ D-036) — A Jurisprudência Selecionada entra no banco, com data de download
+
+Tabela `jurisprudencia_selecionada`, carregada pelo mesmo caminho de manifesto/download/hash da Fase 1 —
+ela já está listada no manifesto (base "Jurisprudência Selecionada", 111,58 MB, arquivo único sem partição
+por ano), e o download com cache, o sha256 e o registro em `ingestao_arquivos` servem como estão. O que é
+novo é o parser: são **21 colunas**, não as 33 do acórdão, e o `csv.reader` com `|` e aspas é o mesmo.
+
+*Por quê tabela e não CSV lido a cada avaliação.* Porque o conjunto de avaliação precisa ser tão
+congelado quanto o corpus ([D-026](DECISOES.md)): comparar a rodada de terça com a de quinta exige que a
+base de teses não tenha mudado no meio. A data de download e o sha256 ficam gravados e vão para o
+cabeçalho de todo relatório de avaliação. É também a semente de JUR05/JUR08 na Fase 4, que assim já
+encontra a tabela pronta.
+
+### P-10 (→ D-037) — A API pagina dentro de um conjunto recuperado, e diz isso
+
+A busca híbrida recupera *N* candidatos (default 200) e os funde; a paginação acontece **dentro** desse
+conjunto. Pedir a página 40 não varre o corpus de novo — devolve o fim da lista e um campo
+`recuperados: 200` que declara o limite.
+
+*Por quê.* Com RRF, "score" não é uma ordem estável sobre o corpus inteiro: depende de quais candidatos
+cada perna trouxe. Paginação profunda por *keyset* seria uma promessa que o método não pode cumprir. Um
+limite explícito e visível é preferível a uma paginação que degrada em silêncio depois da terceira página.
+
+### P-11 (→ D-038) — O embedding roda na GPU, em meia precisão, com a CPU como caminho de reserva
+
+De §2.8. É a decisão que reordena a fase, e por isso vale enunciar as três partes separadamente.
+
+**Roda na GPU.** 27× mais rápido, e sem instalar nada no Windows — o WSL2 já expõe a placa. O custo é
+trocar a compilação do PyTorch (`--index-url .../cu124`), que pesa ~3,5 GB de disco contra os ~800 MB da
+versão de CPU.
+
+**Em `fp16`.** 3× mais rápido que `fp32` na mesma placa, metade da VRAM, e **sem perda medida**: cosseno
+mínimo de 0,999757 contra os vetores de `fp32`, e 98,9% dos dez vizinhos mais próximos idênticos. Não é
+uma aposta na meia-precisão, é uma conferência dela — e o teste que produziu esses números vira teste de
+regressão (§13), porque a alternativa é descobrir a degradação seis meses depois, sem saber de onde veio.
+
+**Com a CPU como reserva, não como plano.** O `Embeddador` de P-2 escolhe o dispositivo por configuração
+(`TEIU_DISPOSITIVO=cuda|cpu`, com detecção automática), e o rótulo gravado em `chunk_embeddings.modelo`
+**não** inclui o dispositivo — porque §2.8 mostrou que os vetores são os mesmos. Isso importa por dois
+motivos práticos: uma rodada interrompida pode ser retomada em CPU se a placa estiver ocupada, e a máquina
+de destino, se um dia houver uma, pode não ter GPU nenhuma sem que isso invalide o corpus já embeddado.
+
+*Consequência que não se deve esquecer.* [D-003](DECISOES.md) diz "modelo aberto rodando local, **em
+CPU**", e essa frase passa a estar errada. A decisão de fundo — modelo aberto, local, sem chamada de rede
+no caminho da busca — continua inteira; o que muda é qual peça da máquina faz a conta. D-038 registra isso
+explicitamente em vez de deixar D-003 envelhecer sozinha.
+
+*O que a GPU não resolve, e convém repetir:* a busca lexical é trabalho de Postgres (§2.3/§2.4), a
+construção do índice HNSW também, e a truncagem a 512 tokens (§2.5) é limite do modelo. Nenhum dos três
+melhora um milissegundo por causa da placa.
+
+---
+
+## 4. Migração `004_busca.sql`
+
+```sql
+-- Embeddings. halfvec por P-1/§2.6; tabelas separadas dos chunks por D-004, e
+-- uma por dimensão porque o tipo da coluna prende o tamanho do vetor. Nascem as
+-- duas: com a GPU, comparar 384 contra 768 deixou de ser hipótese (P-1).
+CREATE TABLE IF NOT EXISTS chunk_embeddings_384 (
+  chunk_id  uuid NOT NULL REFERENCES acordao_chunks(id) ON DELETE CASCADE,
+  modelo    text NOT NULL,
+  embedding halfvec(384) NOT NULL,
+  criado_em timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (chunk_id, modelo)
+);
+
+CREATE TABLE IF NOT EXISTS chunk_embeddings_768 (
+  chunk_id  uuid NOT NULL REFERENCES acordao_chunks(id) ON DELETE CASCADE,
+  modelo    text NOT NULL,
+  embedding halfvec(768) NOT NULL,
+  criado_em timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (chunk_id, modelo)
+);
+
+-- Frequência de documento por lexema (P-5). Preenchida por ts_stat ao fim do chunkar.
+CREATE TABLE IF NOT EXISTS lexema_df (
+  lexema        text PRIMARY KEY,
+  ndoc          integer NOT NULL,
+  total_chunks  integer NOT NULL,
+  atualizado_em timestamptz NOT NULL DEFAULT now()
+);
+
+-- Conjunto de avaliação (P-9). As colunas do CSV do TCU que esta fase usa; das 21,
+-- ficam de fora TIPORECURSO, FUNCAOAUTORTESE, INDEXADORESCONSOLIDADOS,
+-- PARAGRAFOLC e PUBLICACAOAPRESENTACAO — nenhuma entra em métrica.
+CREATE TABLE IF NOT EXISTS jurisprudencia_selecionada (
+  id            uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  chave_origem  text NOT NULL UNIQUE,     -- KEY: JURISPRUDENCIA-SELECIONADA-178049
+  num_acordao   integer,
+  ano_acordao   integer,
+  colegiado     text,
+  area          text, tema text, subtema text,
+  enunciado     text NOT NULL,            -- a consulta; já sem HTML
+  excerto       text NOT NULL,            -- o trecho de origem; já sem HTML
+  num_sumula    text,
+  data_sessao   date,
+  autor_tese    text,
+  tipo_processo text,
+  indexacao     text,
+  referencia_legal text,
+  paradigmatico boolean NOT NULL DEFAULT false,
+  acordao_id    uuid REFERENCES acordaos(id) ON DELETE SET NULL,  -- casado na carga
+  hash_conteudo char(64) NOT NULL,
+  criado_em     timestamptz NOT NULL DEFAULT now()
+);
+
+-- Gold de trecho (P-8): onde as sondas do excerto casaram na seção.
+CREATE TABLE IF NOT EXISTS avaliacao_gold (
+  tese_id     uuid NOT NULL REFERENCES jurisprudencia_selecionada(id) ON DELETE CASCADE,
+  secao_id    uuid NOT NULL REFERENCES acordao_secoes(id) ON DELETE CASCADE,
+  char_inicio integer NOT NULL,
+  char_fim    integer NOT NULL,
+  sondas      smallint NOT NULL,          -- quantas das 4 casaram nesta faixa
+  PRIMARY KEY (tese_id, secao_id, char_inicio)
+);
+
+CREATE INDEX IF NOT EXISTS js_acordao_idx ON jurisprudencia_selecionada (acordao_id);
+CREATE INDEX IF NOT EXISTS js_ano_idx     ON jurisprudencia_selecionada (ano_acordao);
+```
+
+O índice HNSW **não** entra na migração. Ele é criado por comando, depois da carga dos vetores, com
+`maintenance_work_mem` elevado na sessão — mesma razão pela qual o GIN da Fase 1 foi criado depois do
+`COPY`: manter o índice atualizado durante a inserção de 1,2 milhão de linhas custa mais que construí-lo
+de uma vez.
+
+```sql
+SET maintenance_work_mem = '2GB';
+SET max_parallel_maintenance_workers = 4;
+CREATE INDEX chunk_emb_384_hnsw_e5s
+    ON chunk_embeddings_384 USING hnsw (embedding halfvec_cosine_ops)
+    WITH (m = 16, ef_construction = 64)
+    WHERE modelo = 'intfloat/multilingual-e5-small';
+```
+
+O índice parcial por modelo é o que [D-004](DECISOES.md) já previa: dois modelos convivem, cada um com seu
+índice, e o perdedor sai com um `DELETE ... WHERE modelo = ...`.
+
+**A construção do índice é agora a etapa longa da fase**, e a inversão é digna de nota: o embedding, que
+custava 36,5 horas, passa a custar 1 h 19 min; o índice, que custava 10–20 minutos, não mudou. Com os dois
+modelos e o corpus inteiro, é aqui — e não mais no cálculo dos vetores — que a memória da máquina vira o
+limite. É mais um argumento para o `.wslconfig` de §14.1.
+
+---
+
+## 5. Serviço de embedding
+
+Módulo `src/teiu/embedding.py`, com a interface de P-2. Duas implementações: a de
+`sentence-transformers` e a falsa, determinística, para teste.
+
+**O que muda nas dependências, e não é pouco.** `requirements.txt` tem hoje duas linhas e instala 54 MB.
+Com `sentence-transformers` são **41 pacotes**; na versão de CPU do PyTorch dá 1,3 GB, e na versão com
+CUDA — que é a que P-11 escolhe — dá **~3,5 GB**, mais ~470 MB de pesos em cache por modelo. A separação
+proposta:
+
+| Arquivo | Conteúdo | Quem precisa |
+|---|---|---|
+| `requirements.txt` | `httpx`, `psycopg`, e a partir daqui `fastapi`, `uvicorn` | ingestão, busca lexical, API |
+| `requirements-ml.txt` | `sentence-transformers` + `torch` (via `--index-url` de CUDA) | quem embedda ou consulta a perna vetorial |
+| `requirements-dev.txt` | `pytest` | testes |
+
+Não é purismo: a API precisa do modelo para embeddar a consulta, então em produção os dois são
+obrigatórios. A separação existe para que ingestão e testes continuem rodando numa instalação de 54 MB, e
+para que os 3,5 GB sejam uma escolha declarada. O `--index-url` da compilação CUDA fica **comentado no
+próprio arquivo**, com a alternativa de CPU ao lado — é a linha que alguém vai errar ao instalar numa
+máquina sem placa, e um comentário custa nada.
+
+`./teiu embeddar` grava por lotes com `COPY`, retomável por anti-junção contra a tabela de embeddings — e
+a lista de trabalho é fechada antes da primeira escrita, pelo motivo de [D-025](DECISOES.md), que vale
+aqui palavra por palavra: mesma tabela sendo lida e escrita, mesmo risco de o planner trocar de plano no
+meio.
+
+Mesmo numa rodada de 1 h 19 min, três coisas continuam obrigatórias: progresso com estimativa de término,
+`SIGINT` que termina o lote corrente e sai limpo, e a trava de [D-024](DECISOES.md). A rodada encurtou; a
+chance de ela ser interrompida no meio, não.
+
+**Tamanho do lote.** O benchmark de §2.8 usou 32, com pico de 407 MB de VRAM em 384 dimensões. Há folga
+para subir, mas a placa divide os 4 GB com a tela do Windows: o lote é configurável, o default fica em 32,
+e o comando degrada o lote pela metade e tenta de novo ao receber um erro de memória da GPU, em vez de
+morrer no meio de 1,2 milhão de chunks.
+
+---
+
+## 6. A perna lexical
+
+Implementa P-5. Módulo `busca_lexical.py`, com a seleção de termos como **função pura** — recebe lexemas
+com df e devolve a lista escolhida, testável sem banco.
+
+```sql
+WITH candidatos AS (
+  SELECT c.id, c.acordao_id, c.tsv
+    FROM acordao_chunks c
+   WHERE c.versao_pipeline = %(versao)s
+     AND c.tsv @@ %(consulta)s::tsquery
+     AND (%(sem_filtro)s OR c.acordao_id = ANY(%(acordaos)s))
+   LIMIT %(teto)s
+)
+SELECT id, acordao_id, ts_rank_cd(tsv, %(consulta)s::tsquery, 32) AS escore
+  FROM candidatos
+ ORDER BY escore DESC
+ LIMIT %(k)s;
+```
+
+Dois detalhes que a medição de §2.3 obriga a explicitar. O `LIMIT` interno é o teto de candidatos: sem ele
+não há garantia de latência, porque a seleção por raridade reduz o conjunto mas não o limita — e §2.4
+mostra o efeito, com o pior caso caindo de 13,72 s para 0,45 s. E o
+normalizador `32` (`rank / (rank + 1)`) mantém o escore em (0,1) — irrelevante para a ordem dentro da
+perna, mas é o que faz o número exibido na resposta significar alguma coisa.
+
+O `tsquery` é montado com os lexemas **já radicalizados** e citados (`'licitaca' | 'concessa'`), nunca via
+`to_tsquery` sobre eles: `to_tsquery` radicalizaria de novo. Esse erro custou uma medição inteira ao
+escrever este plano — **`'licitaca'::tsquery` casa 68.224 chunks e `to_tsquery('pt_unaccent','licitaca')`
+casa 51** —, e o modo de falha é o pior possível: não dá erro, dá um resultado plausível e pequeno. A
+tabela de raridade saiu invertida, e a inversão só apareceu porque um número absurdo chamou atenção.
+
+---
+
+## 7. A perna vetorial
+
+```sql
+SELECT e.chunk_id, 1 - (e.embedding <=> %(vetor)s::halfvec) AS similaridade
+  FROM chunk_embeddings_384 e
+  JOIN acordao_chunks c ON c.id = e.chunk_id
+ WHERE e.modelo = %(modelo)s
+   AND (%(sem_filtro)s OR c.acordao_id = ANY(%(acordaos)s))
+ ORDER BY e.embedding <=> %(vetor)s::halfvec
+ LIMIT %(k)s;
+```
+
+`SET hnsw.ef_search` por consulta controla o compromisso entre recall e latência do índice, e é varrido
+junto com `m` e `ef_construction`. E vale medir com honestidade: **o índice não vai caber inteiro no
+cache** — são ~1,4 GB de índice (384 dim, corpus inteiro) contra 128 MB de `shared_buffers`, com o banco
+já em 6,78 GB. A latência da perna vetorial vai depender de I/O aleatório, e a medição precisa ser feita
+com cache frio *e* quente, reportando as duas.
+
+Aqui está a segunda inversão que a GPU produziu: **o gargalo da fase deixou de ser calcular os vetores e
+passou a ser guardá-los e lê-los.** Subir `shared_buffers` de 128 MB para 1–2 GB é a primeira alavanca — e
+depende do `.wslconfig` de §14.1, porque em 7,6 GB não há de onde tirar.
+
+---
+
+## 8. Fusão
+
+Implementa P-6. Função pura `fundir(listas, pesos, k) -> lista`, que recebe listas ordenadas de ids e
+devolve a fundida. Testes: perna vazia não zera o resultado; item presente nas duas sobe; ordem é estável
+com empate; peso zero equivale a desligar a perna.
+
+Que seja pura importa por um motivo prático: a varredura de pesos e de `k` (P-4) roda milhares de
+combinações sobre as listas **já recuperadas**, sem tocar no banco nem re-embeddar nada. A varredura
+inteira vira segundos.
+
+---
+
+## 9. Filtros — JUR03 e JUR04
+
+| Filtro | Campo | Requisito |
+|---|---|---|
+| Intervalo de datas | `acordaos.data_sessao` | JUR03 — qualquer intervalo, nunca "últimos N anos" |
+| Colegiado | `acordaos.colegiado` | JUR04 |
+| Relator | `acordaos.relator` (índice trigram, já existe) | JUR02 |
+| Processo | `acordaos.processo` | JUR02 |
+| Tipo de processo | `acordaos.tipo_processo` | JUR04 |
+| Seção | `acordao_chunks.secao` (já desnormalizado) | permite "só o voto" |
+| Tribunal | `acordaos.tribunal` | JUR04 — hoje só 'TCU', mas o filtro existe desde já |
+
+Os índices de `acordaos` para data e colegiado vieram da Fase 0. O que falta medir é a estratégia de
+combinação (P-7), na etapa 9 de §15.
+
+Um filtro **sem** consulta textual é caso legítimo e frequente — "tudo do Plenário em março de 2026" — e
+não passa por nenhuma das duas pernas: é `SELECT ... ORDER BY data_sessao DESC` com paginação por keyset
+de verdade, que aqui é possível porque a ordem é estável. Vale a pena não confundir os dois caminhos.
+
+---
+
+## 10. A API — JUR02
+
+FastAPI, um processo, sem frontend (a Fase 3 monta a interface sobre estes mesmos endpoints).
+
+| Método | Rota | O que faz |
+|---|---|---|
+| `GET` | `/busca` | híbrida, com filtros e paginação de P-10 |
+| `GET` | `/acordaos/{id}` | metadados + lista de seções |
+| `GET` | `/acordaos/{id}/secoes/{secao}` | inteiro teor da seção — o que a Fase 3 destaca |
+| `GET` | `/saude` | banco, modelo carregado, versão de chunking ativa, contagem de embeddings |
+
+Todo item de resultado devolve a âncora completa de JUR07 — não como texto, como campos:
+
+```json
+{
+  "acordao": {
+    "num": 2619, "ano": 2024, "colegiado": "Plenário",
+    "relator": "JHONATAN DE JESUS", "data_sessao": "2024-12-04",
+    "processo": "012.031/2026-7",
+    "url_processo": "https://contas.tcu.gov.br/juris/SvlProcesso?num=012.031/2026-7"
+  },
+  "secao": "VOTO", "sequencia": 12,
+  "char_inicio": 18234, "char_fim": 19901,
+  "trecho": "...",
+  "escore": {
+    "rrf": 0.0312,
+    "lexico":   {"posicao": 3,  "ts_rank_cd": 0.42},
+    "vetorial": {"posicao": 7,  "cosseno": 0.81}
+  }
+}
+```
+
+Expor a posição de cada perna não é enfeite de depuração: é o que permite responder "por que este
+resultado apareceu", e é o que torna a fusão auditável quando alguém discordar do ranking.
+
+`/saude` declarando a **versão de chunking ativa e a cobertura de embeddings** é o que impede o cenário
+mais chato desta fase — a API respondendo com meia perna vetorial porque a rodada de embedding caiu no
+meio, sem que nada apite.
+
+---
+
+## 11. Avaliação automática — o item que fecha a fase
+
+`./teiu avaliar` é o comando mais importante da fase. Não é teste: é medição repetível, com relatório
+carimbado em `relatorios/`.
+
+**Cabeçalho obrigatório de todo relatório:** data do corpus (14/08/2026), sha256 e data do arquivo de
+teses, `versao_pipeline` dos chunks, modelo, dimensão e **precisão** (`fp16`/`fp32`), recorte da perna
+vetorial (P-3), pesos e `k` da fusão, `ef_search`, e número de consultas.
+
+A precisão entra no cabeçalho mesmo com §2.8 mostrando que ela não muda os vetores — justamente para que,
+se um dia mudar, exista o registro de qual rodada usou o quê.
+
+| Métrica | Definição |
+|---|---|
+| `recall@k` (acórdão) | o acórdão de origem está entre os *k* primeiros distintos |
+| `MRR` | 1/posição do primeiro acerto, média sobre as consultas |
+| `recall@k` (trecho) | algum chunk de ouro (P-8) está entre os *k* primeiros |
+| `nDCG@10` | com ganho binário — sensível a ordem dentro do topo |
+| latência p50/p95 | por perna e da fusão |
+| não-localizadas | teses sem gold de trecho, reportadas, nunca descartadas |
+
+Cortes obrigatórios no relatório, porque é neles que a média esconde o problema: por **colegiado** (o
+Plenário está 4× sobre-representado, §2.1), por **seção do gold** (é o que testa P-3 diretamente) e por
+**tamanho do acórdão** (o documento gigante da Fase 1 continua por aí).
+
+E três configurações são medidas sempre, lado a lado — só lexical, só vetorial, fundida. Sem as duas
+primeiras não há como afirmar que a fusão melhora coisa alguma, que é justamente o que a fase precisa
+provar.
+
+---
+
+## 12. Comandos
+
+| Comando | O que faz |
+|---|---|
+| `./teiu avaliacao carregar` | baixa e carrega a Jurisprudência Selecionada; casa com `acordaos`; localiza o gold |
+| `./teiu embeddar [--modelo M] [--lote 32] [--dispositivo cuda\|cpu] [--secoes ...]` | gera embeddings; retomável |
+| `./teiu indexar [--modelo M]` | cria o índice HNSW com `maintenance_work_mem` elevado |
+| `./teiu buscar "texto" [--de --ate --colegiado --relator --secao --k]` | a busca pela linha de comando |
+| `./teiu avaliar [--modelo M] [--pesos 1,1] [--k 60] [--so-lexical\|--so-vetorial]` | relatório de §11 |
+| `./teiu servir [--porta 8000]` | sobe a API |
+| `./teiu chunkar` | ganha o recálculo de `lexema_df` ao fim |
+| `./teiu verificar` | ganha três invariantes novas (§13) |
+
+---
+
+## 13. Testes
+
+Os 39 da Fase 1 continuam. Acrescentam-se, na mesma disciplina — puro por padrão, banco só onde é
+inevitável:
+
+| Alvo | O que se prova |
+|---|---|
+| seleção de termos | limiar de df corta o universal; K respeitado; consulta só de palavras comuns não devolve vazio |
+| fusão RRF | perna vazia não zera; presença nas duas sobe; empate estável; peso zero desliga |
+| localização do gold | sondas → offsets, com texto sintético e elisão no meio |
+| `Embeddador` falso | dimensão e determinismo, sem carregar pesos |
+| **`fp16` contra `fp32`** | cosseno > 0,999 e ≥95% de sobreposição no top-10 de vizinhos, sobre uma amostra fixa — é o teste que impede a meia-precisão de P-11 degradar sem ninguém ver (pula se não houver GPU) |
+| contrato da API | forma da resposta e presença de todos os campos da âncora, com o embeddador falso |
+| busca (com banco) | filtro reduz o conjunto; filtro sem consulta funciona; página 2 não repete a 1 |
+
+Três invariantes novas em `./teiu verificar`:
+
+1. todo trecho devolvido pela busca é `secao.texto[char_inicio:char_fim]` — JUR07 conferido **no caminho
+   da API**, não só na tabela;
+2. todo `chunk_embedding` aponta para chunk existente da versão ativa, e a cobertura por seção bate com o
+   recorte declarado de P-3;
+3. `lexema_df.total_chunks` corresponde à contagem real — df velha degrada a busca em silêncio, que é o
+   modo de falha desta fase.
+
+---
+
+## 14. Dimensionamento
+
+**Espaço**, sobre 1.195.698 chunks (corpus inteiro menos `QUORUM`, P-3):
+
+| Item | 384 dim | 768 dim | Os dois convivendo |
+|---|---:|---:|---:|
+| Banco ao fim da Fase 1 | 6,78 GB | 6,78 GB | 6,78 GB |
+| Tabela de embeddings | ~1,03 GB | ~1,95 GB | ~2,98 GB |
+| Índice HNSW | ~1,40 GB | ~2,30 GB | ~3,70 GB |
+| `jurisprudencia_selecionada` + gold | ~0,13 GB | ~0,13 GB | ~0,13 GB |
+| **Total** | **~9,3 GB** | **~11,2 GB** | **~13,6 GB** |
+
+Disco não é problema em nenhum cenário (933 GB livres). **Memória é**, e é o que sobrou de restritivo
+depois da GPU: manter os dois modelos indexados ao mesmo tempo põe 3,7 GB de índice numa máquina com 7,6
+GB — daí o `.wslconfig` de §14.1 deixar de ser conforto e virar recomendação séria. O caminho barato, se
+não se quiser mexer em nada, é **comparar os dois modelos em sequência**: indexa, mede, apaga o perdedor
+(`DELETE ... WHERE modelo = ...` mais `DROP INDEX`), indexa o outro.
+
+A projeção de ~13 GB de [STATUS.md](STATUS.md) acaba certa por acidente: ela supunha 768 em `float32` sobre
+o corpus inteiro, e o que chega perto de 13 GB é rodar as duas dimensões em `halfvec` ao mesmo tempo.
+
+**Tempo, com a GPU (P-11):**
+
+| Etapa | Estimativa |
+|---|---:|
+| Carga da Jurisprudência Selecionada + gold | minutos |
+| `lexema_df` (`ts_stat` sobre 1,22 mi de chunks) | minutos |
+| **Embedding do corpus, 384 dim, fp16** | **1 h 19 min** |
+| **Embedding do corpus, 768 dim, fp16** | **3 h 08 min** |
+| Índice HNSW, por modelo | 10–30 min |
+| Varredura de pesos e `k` da fusão | segundos (P-6, sobre listas já recuperadas) |
+| Avaliação das 2.423 teses × 3 configurações | ~1 h |
+| **Fase inteira, com os dois modelos comparados** | **~8 h** |
+
+Contra as ~23 horas da versão em CPU deste mesmo plano — e contra as duas semanas que o desenho original
+implicava. **A fase cabe num dia de trabalho**, e uma volta de comparação cabe em três horas, o que é o que
+de fato importa: é isso que permite responder [D-019](DECISOES.md) (o alvo de chunk) e
+[D-002](DECISOES.md) (o prefixo) com medição em vez de opinião, que era o objetivo declarado desde o
+começo.
+
+**Memória**, que é o recurso escasso — e o único que a GPU não resolveu. A construção do índice quer 2 GB
+de `maintenance_work_mem`, o Postgres tem 128 MB de `shared_buffers`, e o processo de embedding ocupa
+~1,4 GB de RAM mesmo rodando na placa (os pesos vão para a VRAM, mas o carregamento dos textos e o
+tokenizador continuam na CPU). **Não rodar embedding e construção de índice ao mesmo tempo** — a trava de
+[D-024](DECISOES.md) já garante isso entre comandos do Teiú, mas o `CREATE INDEX` manual fica de fora dela.
+
+**VRAM** entra como recurso novo: 4 GB na placa, 3,1 livres, contra um pico medido de 407 MB (384 dim) ou
+894 MB (768 dim) com lote de 32. Folga confortável — mas ela some se alguém abrir um jogo ou um editor de
+vídeo no Windows durante a rodada, e é por isso que §5 pede que o comando reduza o lote e tente de novo em
+vez de morrer.
+
+### 14.1 Os 7,6 GB são configuração, não hardware
+
+Medido depois de escrever §2.6, e muda a folga da fase inteira: **a máquina Windows tem 15,8 GB de RAM**
+(`TotalPhysicalMemory` = 16.948.453.376 bytes). O WSL2 está vendo 7,6 GB porque, **sem um arquivo
+`.wslconfig`, ele reserva metade da RAM do host** — e não existe `.wslconfig` em nenhum perfil de usuário
+desta máquina.
+
+```ini
+# %USERPROFILE%\.wslconfig  — no Windows, não no Linux
+[wsl2]
+memory=11GB
+swap=4GB
+```
+
+Depois de `wsl --shutdown` e reabrir, o Linux passa a ver 11 GB — o que deixa ~4,8 GB para o Windows, que
+é o suficiente para ele e um navegador, e não para muito mais.
+
+O que isso muda e o que não muda:
+
+| | |
+|---|---|
+| **Muda** | `shared_buffers` do Postgres pode ir a 1–2 GB, e o índice HNSW passa a caber no cache; dá para manter os dois modelos indexados ao mesmo tempo (§14) em vez de apagar um para testar o outro; some o risco de swap |
+| **Não muda** | **nada do tempo de embedding.** Depois de §2.8 ele é 1 h 19 min, e o que o determina é a GPU — não a RAM do sistema |
+| **Não muda** | a conclusão de P-1 contra `float32`: 768 dimensões sem `halfvec` dariam ~8,4 GB de tabela mais índice, o que não cabe nem com 11 GB, porque o Postgres não é o único inquilino |
+
+**Mas não se faz isto por antecipação.** Medido agora, com o banco de pé: **5,5 GB disponíveis** dos 7,6, o
+container do Postgres sem limite de memória, e `shared_buffers` em 128 MB. Há uma alavanca mais barata e
+mais direta antes desta:
+
+| Ordem | Alavanca | Custo | Para quê |
+|---|---|---|---|
+| **1ª** | `shared_buffers` de 128 MB → 1 GB | um `docker compose restart`, sem tocar no WSL | põe o índice HNSW em cache; ataca a latência da perna vetorial, que é a peça não medida do orçamento de busca |
+| 2ª | `maintenance_work_mem` elevado só na sessão do `CREATE INDEX` | nenhum | evita que o índice construa em disco |
+| 3ª | `.wslconfig` | reinício do WSL, derruba os containers | só se as duas primeiras não bastarem |
+
+Os dois gatilhos que justificariam a terceira, e nenhum deles está confirmado: **(a)** a construção do
+índice HNSW cair ou passar a construir em disco, e **(b)** manter os índices de 384 e 768 dimensões vivos
+ao mesmo tempo — o que a comparação de P-1 pediria, e que também se resolve comparando em sequência,
+apagando o perdedor antes de indexar o outro.
+
+Ou seja: é uma linha de configuração que compra conforto, **não compra velocidade nenhuma**, e fica
+registrada como reserva com gatilho numérico — a mesma disciplina que P-7 aplica à desnormalização e P-5 à
+extensão de BM25. Mede-se primeiro.
+
+---
+
+## 15. Ordem de execução
+
+Dez etapas. A ordem continua sendo **o que se mede sem embedding vem antes** — não mais porque o embedding
+é caro (não é mais), e sim porque o número da etapa 4 é a régua contra a qual tudo depois é julgado.
+
+| # | Etapa | Verificável ao fim |
+|---|---|---|
+| 1 | Migração 004 + carga da Jurisprudência Selecionada | 17.754 teses no banco, 2.423 no recorte, 2.169 casadas |
+| 2 | Localização do gold de trecho (P-8) | % de teses com gold localizado, em varredura completa |
+| 3 | `lexema_df` + seleção por raridade e teto (P-5) | **o efeito do teto sobre o recall** — a latência já está medida em §2.4 (0,28 s de mediana, 0,45 s de pior caso) |
+| 4 | `./teiu avaliar --so-lexical` nas 2.423 teses | **recall@20 lexical puro — confirma ou corrige os 57% ± 6 de §2.4. É a régua da fase** |
+| 5 | Serviço de embedding (P-2, P-11) + teste `fp16`×`fp32` | 251 chunks/s medidos na máquina; cosseno > 0,999 |
+| 6 | Embedding e índice, 384 dim, corpus inteiro | ~1 h 50 min; recall vetorial puro sobre o conjunto inteiro |
+| 7 | Fusão + varredura de pesos, `k` e `ef_search` | **o ganho da fusão sobre a etapa 4** — em MRR e nDCG@10, não só em recall |
+| 8 | Repetir 6 e 7 com 768 dim, e com um alvo de chunk menor | ~3 h por volta; fecha P-1, [D-002](DECISOES.md) e [D-019](DECISOES.md) com números |
+| 9 | Filtros + `EXPLAIN ANALYZE` das combinações (P-7) | plano do Postgres conferido; decisão sobre desnormalizar |
+| 10 | API + paginação + avaliação final | o número da entrega |
+
+A **etapa 4 continua sendo o marco que mais importa**, e por um motivo que a GPU não mudou: existe um
+número de recuperação antes de qualquer embedding. A sondagem de §2.4 diz que ele não é baixo — 57% de
+recall@20 —, e isso reposiciona a fase: **a perna vetorial não é premissa, é um incremento que precisa se
+justificar contra um número que já existe.** Se na etapa 7 a fusão não bater a etapa 4 em MRR, o resultado
+honesto da fase é dizer isso.
+
+O que mudou é que **não há mais um "ponto de decisão" antes do qual nada longo pode rodar**. A etapa 8, que
+antes autorizava ou não uma rodada de 12,7 horas, virou simplesmente "rodar de novo com outros
+parâmetros" — três horas por volta. É a diferença entre planejar em torno de um gasto irreversível e
+poder experimentar.
+
+E aparece uma etapa que o plano em CPU não podia se dar ao luxo de ter: **a etapa 8 inclui rechunkar com
+um alvo menor** e medir. Era a pergunta que §2.5 levantou (38,3% dos chunks truncados a 512 tokens) e que
+o custo de 36 horas tornava retórica.
+
+---
+
+## 16. Riscos da fase
+
+| Risco | Impacto | Mitigação |
+|---|---|---|
+| **38,3% dos chunks truncados a 512 tokens** (§2.5) | Pernas enxergam corpora diferentes; fusão distorcida sem sintoma | Etapa 8: rechunkar com alvo menor e medir — agora é barato; relatório declara a taxa de truncagem |
+| `ts_rank_cd` sem suporte de índice (§2.3) | Busca inutilizável | P-5, com gatilho numérico para extensão de BM25 |
+| **Memória para dois índices HNSW ao mesmo tempo** (§14) | `CREATE INDEX` cai ou constrói em disco | Comparar os modelos em sequência, apagando o perdedor; ou `.wslconfig` de §14.1 |
+| Índice HNSW maior que o cache | Latência dominada por I/O | Medir frio e quente; `shared_buffers` é a primeira alavanca, e depende de §14.1 |
+| Modelo aberto fraco em português jurídico | Compromete tudo a jusante | Risco herdado de [D-003](DECISOES.md); agora medido no corpus inteiro, em ~2 h, antes de qualquer compromisso |
+| Conjunto de avaliação enviesado ao Plenário e ao VOTO | Recall medido melhor que o real | Cortes obrigatórios por colegiado e por seção (§11); dito no relatório |
+| **VRAM disputada com o Windows** (§2.8) | Rodada morre no meio por falta de memória na placa | Lote configurável, com redução automática e nova tentativa (§5); pico medido de 407 MB contra 3,1 GB livres |
+| `fp16` degradar a qualidade sem sintoma | Recuperação pior sem causa aparente | Conferido (cosseno > 0,999) e transformado em teste de regressão (§13) |
+| Rodada de embedding cai no meio | Perda de trabalho | Retomável por anti-junção, lista fechada antes da escrita ([D-025](DECISOES.md)), trava de [D-024](DECISOES.md) |
+| API respondendo com perna vetorial incompleta | Resultado ruim sem sintoma | `/saude` declara cobertura; invariante 2 de §13 |
+| Dependências saltam de 54 MB para 3,5 GB (CUDA) | Instalação e CI mais pesados | `requirements-ml.txt` separado, com a linha de CPU comentada ao lado (§5) |
+| ~~36 h de CPU por rodada inviabiliza iterar~~ | — | **Resolvido por P-11**: 1 h 19 min na GPU. Era o risco nº 1 deste plano |
+
+---
+
+## 17. Decisões suas
+
+**Nenhuma bloqueia a fase**, e a GPU aposentou as duas que eram difíceis — quanto tempo de CPU autorizar,
+e o que deixar de fora para caber. Sobraram duas, e nenhuma é urgente:
+
+1. **Elevar o limite de memória do WSL** (§14.1). Três linhas num arquivo e um reinício do WSL. Não
+   acelera nada; tira risco da construção dos índices e permite comparar os dois modelos sem apagar um
+   para testar o outro. Custa ~4,8 GB restantes para o Windows, o que é confortável para navegador e
+   editor, e apertado para mais que isso.
+2. **LGPD.** Continua listada como bloqueio da Fase 3, mas é esta fase que constrói a busca full-text
+   sobre campos com nome de pessoa. A API é local e não muda nada hoje; a decisão só fica mais perto.
+
+E uma observação que não é decisão: **as três horas por volta de comparação são o ativo mais valioso desta
+fase.** Elas é que permitem responder às perguntas que o projeto vinha adiando desde a Fase 1 — o alvo de
+chunk de [D-019](DECISOES.md), o prefixo determinístico de [D-002](DECISOES.md), a dimensão do vetor — com
+medição em vez de argumento. Vale gastar essas voltas.
+
+E uma que não é decisão, é aviso: **a Fase 5 contava com a súmula como âncora de `consolidado`, e nenhuma
+das 2.423 teses do recorte traz `NUMSUMULA`** (§2.1). O vínculo terá de vir do arquivo de súmulas, que é
+outro download — 800 KB, listado no mesmo manifesto. Barato, mas não estava previsto.
