@@ -5,7 +5,7 @@
 > Histórico de levas anteriores a "Onde parou": `git log`, [DECISOES.md](DECISOES.md).
 
 **Última atualização:** 2026-08-15 14:57
-**Commit:** c6425cd — D-026: suspender a atualização diária; corpus congelado em 14/08/2026
+**Commit:** 7d1a836 — Fase 2: plano com oito medições, e glossário do projeto
 
 ## Onde parou
 
@@ -36,7 +36,11 @@ escolhido em caracteres, e o modelo cobra em tokens.
 
 O plano propõe onze decisões (P-1 a P-11, → D-028 a D-038), a registrar em [DECISOES.md](DECISOES.md)
 conforme forem implementadas — mesma disciplina da Fase 1, onde a decisão vira entrada quando existe
-verificação, não quando existe intenção. Árvore de código intocada desde `c6425cd`.
+verificação, não quando existe intenção.
+
+Três commits, todos de documentação: `5787fc2` (convenções, D-027, da leva anterior), `7d1a836` (plano da
+Fase 2 e glossário) e `50e1567` (análise de custo). **Nenhuma linha de código mudou desde `c6425cd`** — os
+39 testes continuam passando e o banco está como a Fase 1 o deixou.
 
 ## Onde parou (leva anterior, 2026-08-15 12:55)
 
