@@ -1,0 +1,4 @@
+# Fase 0 — dependências mínimas, sem nada de ML.
+# A limpeza de HTML usa html.parser da stdlib; o parsing de CSV usa o módulo csv.
+httpx>=0.27
+psycopg[binary]>=3.1

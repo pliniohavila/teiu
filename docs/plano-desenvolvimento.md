@@ -1,0 +1,304 @@
+# Plano de Desenvolvimento — V1
+
+Escopo da V1 conforme [Notas.md](Notas.md): **TCU apenas**, com JUR01–08, JUR15, JUR20–21, entregues por
+API **e** interface web.
+
+## Premissas assumidas
+
+Decisões tomadas para destravar o plano. Todas são reversíveis; onde a reversão custa caro, está dito.
+
+| # | Premissa | Reversibilidade |
+|---|---|---|
+| 1 | ✅ **Recorte temporal: 2022 em diante** (~1,84 GB brutos, ~1,43 GB de texto limpo) — *confirmado* | Barata — é parâmetro de configuração. Ampliar é rodar a ingestão em mais arquivos do manifesto. |
+| 2 | **Prefixo contextual determinístico**, montado por template a partir dos metadados. Sem LLM na ingestão. | Barata — o campo é recalculável. Contextual Retrieval com LLM fica como upgrade (§ Upgrades adiados). |
+| 3 | **Embedding com modelo aberto rodando local**, em CPU | **Cara** — trocar de modelo exige re-embeddar o corpus. Mitigado pelo desenho do schema (§ Modelo de dados). |
+| 4 | **PostgreSQL único** com `pgvector` + `tsvector`. Sem Elasticsearch, Redis, MinIO ou orquestrador. | Barata na direção de acrescentar; o schema não impede migrar a busca para outro motor depois. |
+| 5 | **Python + FastAPI**, com a interface web servida pelo mesmo processo via templates + HTMX | Barata — a API é a mesma nos dois casos. |
+| 6 | LLM externo entra em **dois pontos apenas**: derivação de linhas de entendimento (JUR05/08) e validação de tese (JUR15) | — |
+
+O recorte temporal (premissa 1) está confirmado: **2022 em diante**, cinco arquivos anuais do manifesto
+(2022 a 2026). A Fase 0 ainda mede o volume real para dimensionar máquina, mas não há mais decisão pendente
+que bloqueie o início.
+
+---
+
+## O que roda onde
+
+| Etapa | Onde | Custo externo |
+|---|---|---|
+| Download do manifesto e dos CSVs | Local | — |
+| Parsing, limpeza de HTML, normalização | Local | — |
+| Chunking + prefixo determinístico | Local | — |
+| Geração de embeddings (ingestão e consulta) | **Local** | — |
+| Armazenamento, índices, busca híbrida, filtros | **Postgres** | — |
+| `grounding_score` | Local (comparação de strings) | — |
+| Exportação DOCX/PDF/JSON, ABNT | Local | — |
+| Derivação de linhas de entendimento (JUR05/08) | **API externa** | ingestão, uma vez |
+| Validação de tese (JUR15) | **API externa** | por consulta |
+
+Consequência: **toda a busca é local e o custo externo da ingestão é zero.** A conta de API fica restrita
+a operações de julgamento, onde economizar sairia caro em qualidade.
+
+---
+
+## Modelo de dados
+
+Revisado contra as colunas reais do CSV do TCU (ver [referencias-externas.md](referencias-externas.md) §1.2),
+que diferem do rascunho em [analise-jurisprudencial.md](analise-jurisprudencial.md) §10.
+
+```sql
+CREATE EXTENSION IF NOT EXISTS vector;
+CREATE EXTENSION IF NOT EXISTS unaccent;
+CREATE EXTENSION IF NOT EXISTS pg_trgm;
+
+-- Configuração de busca textual sem acentos, para português
+CREATE TEXT SEARCH CONFIGURATION pt_unaccent ( COPY = portuguese );
+ALTER TEXT SEARCH CONFIGURATION pt_unaccent
+  ALTER MAPPING FOR hword, hword_part, word WITH unaccent, portuguese_stem;
+
+CREATE TABLE acordaos (
+  id              uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  tribunal        text NOT NULL DEFAULT 'TCU',
+  chave_origem    text NOT NULL,          -- KEY do TCU: "ACORDAO-COMPLETO-2776797"
+  tipo            text,                   -- ACÓRDÃO | ACÓRDÃO DE RELAÇÃO
+  titulo          text,
+  num_acordao     integer,
+  ano_acordao     integer,
+  num_ata         text,
+  colegiado       text,                   -- Plenário | Primeira Câmara | Segunda Câmara
+  data_sessao     date,
+  relator         text,
+  situacao        text,                   -- filtrar sigilosos na ingestão
+  processo        text,                   -- "012.031/2026-7"
+  tipo_processo   text,
+  entidade        text,
+  interessados    text,
+  unidade_tecnica text,
+  assunto         text,
+  sumario         text,
+  acordaos_relacionados text,
+  url_processo    text,                   -- derivada de `processo` — âncora de JUR07
+  arquivo_origem  text NOT NULL,          -- URL do CSV de onde veio
+  hash_conteudo   char(64) NOT NULL,      -- sha256 do registro bruto: detecta alteração
+  criado_em       timestamptz NOT NULL DEFAULT now(),
+  atualizado_em   timestamptz NOT NULL DEFAULT now(),
+  UNIQUE (tribunal, chave_origem)
+);
+
+-- Segmentação nativa do TCU. É o nível "parent" da recuperação.
+CREATE TABLE acordao_secoes (
+  id         uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  acordao_id uuid NOT NULL REFERENCES acordaos(id) ON DELETE CASCADE,
+  secao      text NOT NULL,   -- SUMARIO|ACORDAO|DECISAO|RELATORIO|VOTO|DECLARACAOVOTO|...
+  ordem      smallint NOT NULL,
+  texto      text NOT NULL,   -- já sem HTML
+  UNIQUE (acordao_id, secao)
+);
+
+CREATE TABLE acordao_chunks (
+  id                 uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  acordao_id         uuid NOT NULL REFERENCES acordaos(id) ON DELETE CASCADE,
+  secao_id           uuid NOT NULL REFERENCES acordao_secoes(id) ON DELETE CASCADE,
+  sequencia          integer NOT NULL,
+  texto              text NOT NULL,      -- o trecho literal, verbatim
+  char_inicio        integer NOT NULL,   -- offset na seção: localiza a citação (JUR07)
+  char_fim           integer NOT NULL,
+  prefixo_contextual text NOT NULL,      -- determinístico, a partir dos metadados
+  versao_pipeline    text NOT NULL,
+  tsv                tsvector GENERATED ALWAYS AS (
+                       to_tsvector('pt_unaccent', prefixo_contextual || ' ' || texto)
+                     ) STORED,
+  UNIQUE (acordao_id, secao_id, sequencia)
+);
+
+-- Embeddings em tabela separada: permite conviver com mais de um modelo
+-- e trocar de modelo sem tocar em chunks nem reprocessar texto.
+CREATE TABLE chunk_embeddings (
+  chunk_id  uuid NOT NULL REFERENCES acordao_chunks(id) ON DELETE CASCADE,
+  modelo    text NOT NULL,
+  embedding vector(768) NOT NULL,
+  PRIMARY KEY (chunk_id, modelo)
+);
+
+CREATE INDEX ON acordao_chunks USING gin (tsv);
+CREATE INDEX ON chunk_embeddings USING hnsw (embedding vector_cosine_ops);
+CREATE INDEX ON acordaos (data_sessao);
+CREATE INDEX ON acordaos (colegiado, data_sessao);
+CREATE INDEX ON acordaos (ano_acordao, num_acordao);
+CREATE INDEX ON acordaos USING gin (relator gin_trgm_ops);
+
+-- Log de ingestão: idempotência e retomada
+CREATE TABLE ingestao_arquivos (
+  arquivo_url    text PRIMARY KEY,
+  base           text NOT NULL,
+  ano            integer,
+  tamanho_bytes  bigint,
+  hash_arquivo   char(64),
+  processado_em  timestamptz,
+  registros      integer,
+  status         text NOT NULL   -- pendente|processando|concluido|erro
+);
+```
+
+Duas escolhas que merecem justificativa:
+
+**`chunk_embeddings` separada da tabela de chunks.** Foi a resposta ao único ponto de reversão cara do
+plano (premissa 3). Trocar de modelo de embedding vira inserir linhas com outro valor de `modelo` e criar
+um índice parcial, sem migrar dados nem reprocessar texto — e permite rodar dois modelos em paralelo para
+comparar. A dimensão do vetor fica presa ao tipo da coluna; modelo de dimensão diferente exige uma segunda
+tabela, que é justamente por isso que ela é pequena e isolada.
+
+**`char_inicio` / `char_fim` no chunk.** É o que torna JUR07 verificável de verdade: a citação não é só
+"veio deste acórdão", é "está exatamente nestes offsets desta seção", e a interface consegue destacar o
+trecho no inteiro teor.
+
+### Prefixo contextual determinístico
+
+Montado por template na ingestão, indexado junto com o texto do chunk tanto no `tsvector` quanto no
+embedding:
+
+```
+Acórdão {num}/{ano}, {colegiado}, Rel. {relator}, sessão de {data_sessao}.
+Processo {processo} — {tipo_processo}. {assunto}
+Trecho da seção {secao}.
+```
+
+É o que substitui, a custo zero, a maior parte do que o LLM geraria: garante que um chunk isolado não
+perca a referência de origem, e leva tribunal, colegiado, relator e data para dentro do espaço vetorial —
+o que ajuda diretamente nos filtros semânticos de JUR04.
+
+---
+
+## Como saber se a busca funciona, sem rotular nada à mão
+
+A base **Jurisprudência Selecionada** do TCU dá um conjunto de avaliação de recuperação de graça. Cada
+registro tem `ENUNCIADO` (a tese, que funciona como consulta), `EXCERTO` (o trecho de origem) e
+`NUMACORDAO`/`ANOACORDAO` (o documento correto). Isto é, ~111 MB de pares consulta→documento produzidos
+editorialmente pelo próprio tribunal.
+
+Com isso dá para medir recall@k e MRR de forma automática e repetível a cada mudança de chunking, de
+prefixo ou de modelo de embedding — e é o que permite decidir com evidência, e não por intuição, se o
+upgrade para Contextual Retrieval com LLM vale o custo.
+
+Essa base também serve de semente e de gabarito para JUR05/JUR08 na Fase 4.
+
+---
+
+## Fases
+
+Cada fase termina em algo verificável. A ordem é de dependência, não de importância.
+
+### Fase 0 — Fundação e medição
+
+Substituir minhas estimativas por números reais antes de dimensionar qualquer coisa.
+
+- Esqueleto do repositório, Postgres com as extensões, migrações.
+- Leitor do manifesto (`|` como delimitador, linha 1 é data, linha 2 é cabeçalho) alimentando
+  `ingestao_arquivos`.
+- Download e parsing de **um** ano, com limpeza de HTML.
+- Medir: contagem real de acórdãos, distribuição de tamanhos, caracteres por token, taxa de overhead de
+  markup, tempo de embedding em CPU.
+
+**Entrega:** números reais que confirmam ou corrigem o recorte de 2022+, e a decisão de máquina.
+
+### Fase 1 — Ingestão completa e modelo de dados *(JUR01, base de JUR07)*
+
+- Ingestão idempotente do recorte, retomável por arquivo, com `hash_conteudo` detectando alteração.
+- Filtro de `SITUACAO` sigilosa.
+- Segmentação nativa em `acordao_secoes`; chunking respeitando fronteiras de seção, com offsets.
+- Prefixo determinístico.
+- Derivação de `url_processo`.
+- Cron diário relendo o manifesto e reprocessando só o que mudou.
+
+**Entrega:** corpus 2022+ carregado, reprodutível do zero por um comando.
+
+### Fase 2 — Busca híbrida e API *(JUR02, JUR03, JUR04)*
+
+- Serviço local de embedding, isolado atrás de uma interface (para permitir troca).
+- Embedding do corpus e das consultas.
+- Busca híbrida: `ts_rank_cd` sobre `tsv` + distância de cosseno no `pgvector`, fundidas por RRF.
+- Filtros por processo, relator, data, colegiado, tipo de processo — SQL puro, combináveis com a busca.
+- Endpoints REST e paginação.
+- **Avaliação automática** contra a Jurisprudência Selecionada; pesos da fusão ajustados por essa métrica.
+
+**Entrega:** busca funcionando com recall medido, não presumido.
+
+### Fase 3 — Interface web
+
+- Busca com filtros, resultados com trecho destacado, visualização do inteiro teor.
+- Cada resultado exibe a âncora completa de JUR07: acórdão, colegiado, relator, data, trecho literal e
+  link permanente.
+
+**Entrega:** produto utilizável por quem não fala HTTP.
+
+### Fase 4 — Linhas de entendimento *(JUR05, JUR06, JUR08)*
+
+Primeiro uso de LLM externo.
+
+- Derivação de linhas a partir do corpus, com a Jurisprudência Selecionada como semente e gabarito.
+- Agrupamento por colegiado (JUR06).
+- Tabela de vínculos tese↔acórdão com trecho de sustentação (JUR08).
+- Revisão humana das primeiras linhas antes de expor.
+
+**Entrega:** navegação por assunto, com rastreabilidade de origem.
+
+### Fase 5 — Validação de teses *(JUR15)*
+
+- Entrada em texto livre → recuperação → classificação em `consolidado`, `divergente`, `inovador`, com os
+  acórdãos que sustentam cada uma.
+- `divergente` avaliado em tempo de consulta sobre o conjunto recuperado, comparando colegiados do TCU.
+  Sem tabela persistente de divergências — isso é JUR09, fora da V1.
+- `consolidado` ancorado nas Súmulas (campo `VIGENTE`) e no volume de acórdãos convergentes.
+- `grounding_score` local: toda citação devolvida é conferida contra os chunks efetivamente enviados; o que
+  não bate é marcado, não exibido como fato.
+- Conjunto de referência de ~30 teses classificadas por você, para medir antes de liberar.
+
+**Entrega:** o requisito de maior risco do produto, com medição de acerto.
+
+### Fase 6 — Exportação e citação *(JUR20, JUR21)*
+
+- Export em DOCX, PDF e JSON com todas as citações e links permanentes.
+- Referências ABNT.
+
+**Bloqueio conhecido:** a licença de uso dos dados abertos do TCU precisa estar esclarecida antes de
+liberar exportação, porque exportar redistribui conteúdo. Ver
+[referencias-externas.md](referencias-externas.md) §1.4.
+
+---
+
+## Upgrades adiados
+
+Registrados aqui para não virarem dívida esquecida.
+
+| Upgrade | Quando reconsiderar | Custo estimado |
+|---|---|---|
+| **Contextual Retrieval com LLM** | Se a avaliação da Fase 2 mostrar recall insuficiente com o prefixo determinístico | ~US$ 450 no recorte 2022+, metade com Batch API |
+| **Embedding via API comercial** | Se o modelo aberto ficar atrás em português jurídico na métrica da Fase 2 | ~US$ 9 no recorte 2022+ |
+| **Re-ranking dos top-K** | Se a precisão no topo for o gargalo | Cross-encoder local: zero |
+| **Ampliar recorte para 1992** | Quando houver demanda por jurisprudência histórica | Só disco e tempo de indexação |
+| **JUR09–13** (divergência persistida, supersedência, timeline) | Ao entrar o segundo tribunal | — |
+| **JUR17–19** (legislação e cross-reference) | Fonte ainda não definida | — |
+| **Demais tribunais** | TCE/MG depende de acesso institucional; TJMG/STJ/STF não verificados | — |
+
+---
+
+## Riscos
+
+| Risco | Impacto | Mitigação |
+|---|---|---|
+| Modelo aberto de embedding fraco em português jurídico | Busca ruim compromete tudo que vem depois | Medido já na Fase 2 pela avaliação automática; troca isolada pelo desenho do schema |
+| Licença de uso dos dados do TCU | Bloqueia JUR20 | Esclarecer antes da Fase 6, não depois |
+| Dados pessoais nos acórdãos (LGPD) | Exposição indevida em produto público | Decisão consciente antes da Fase 3 expor busca full-text |
+| JUR15 alucinar com aparência de rigor | Destrói a premissa central do produto | `grounding_score` local + conjunto de referência + exibir sempre o trecho de sustentação |
+| Estimativas de volume erradas | Máquina subdimensionada | Fase 0 mede antes de comprometer |
+| Acoplamento ao formato do TCU | Segundo tribunal exige refazer ingestão | `acordaos` já é genérica; o específico do TCU fica no adaptador de ingestão |
+
+---
+
+## Decisões que continuam suas
+
+1. ~~**Recorte temporal**~~ — confirmado: 2022 em diante.
+2. **Licença dos dados abertos do TCU** — bloqueia a Fase 6.
+3. **LGPD** — postura sobre dados pessoais em busca pública, antes da Fase 3.
+4. **Conjunto de referência de JUR15** — ~30 teses classificadas por você, necessário na Fase 5.
+5. **Formato ABNT para acórdão de tribunal de contas** — Fase 6.

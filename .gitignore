@@ -1,0 +1,8 @@
+.env
+dados/
+vendor/
+.venv/
+venv/
+relatorios/
+*.pyc
+__pycache__/

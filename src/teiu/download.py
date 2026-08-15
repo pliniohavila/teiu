@@ -1,0 +1,53 @@
+"""Download dos CSVs do TCU, com cache em disco.
+
+Baixa apenas o que está no manifesto — nunca varre o site. Ver a nota de
+conformidade em docs/referencias-externas.md §1.4.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import httpx
+
+from . import config
+from .manifesto import ArquivoManifesto
+
+
+def caminho_local(arquivo: ArquivoManifesto) -> Path:
+    return config.CACHE_DIR / arquivo.url.rsplit("/", 1)[-1]
+
+
+def baixar(arquivo: ArquivoManifesto, forcar: bool = False) -> Path:
+    """Baixa o arquivo se ainda não estiver em cache. Devolve o caminho local."""
+    destino = caminho_local(arquivo)
+    destino.parent.mkdir(parents=True, exist_ok=True)
+
+    if destino.exists() and not forcar:
+        print(f"  cache: {destino.name} ({destino.stat().st_size / 1024**2:,.1f} MB)")
+        return destino
+
+    parcial = destino.with_suffix(destino.suffix + ".parcial")
+    print(f"  baixando {arquivo.url.rsplit('/', 1)[-1]} ({arquivo.tamanho_texto})...")
+
+    with httpx.Client(
+        timeout=httpx.Timeout(30.0, read=300.0),
+        follow_redirects=True,
+        headers={"User-Agent": config.USER_AGENT},
+    ) as cliente:
+        with cliente.stream("GET", arquivo.url) as resposta:
+            resposta.raise_for_status()
+            total = int(resposta.headers.get("content-length", 0))
+            baixado = 0
+            marco = 0
+            with parcial.open("wb") as saida:
+                for bloco in resposta.iter_bytes(chunk_size=1 << 20):
+                    saida.write(bloco)
+                    baixado += len(bloco)
+                    if total and baixado * 100 // total >= marco + 10:
+                        marco = baixado * 100 // total
+                        print(f"    {marco}%", flush=True)
+
+    parcial.replace(destino)
+    print(f"  ok: {destino.stat().st_size / 1024**2:,.1f} MB")
+    return destino

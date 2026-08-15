@@ -1,0 +1,22 @@
+services:
+  postgres:
+    # Imagem com pgvector já compilado — evita build local da extensão.
+    image: pgvector/pgvector:pg16
+    container_name: teiu-postgres
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-teiu}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-teiu}
+      POSTGRES_DB: ${POSTGRES_DB:-teiu}
+    ports:
+      - "${POSTGRES_PORT:-5434}:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-teiu} -d ${POSTGRES_DB:-teiu}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    shm_size: 1gb
+
+volumes:
+  pgdata:
