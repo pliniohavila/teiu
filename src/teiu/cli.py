@@ -2,7 +2,11 @@
 
   python -m teiu migrar
   python -m teiu manifesto
+  python -m teiu construir              # do zero ao recorte pronto
   python -m teiu ingerir --ano 2024
+  python -m teiu chunkar
+  python -m teiu atualizar              # o que o cron chama
+  python -m teiu verificar
   python -m teiu medir
 """
 
@@ -10,17 +14,99 @@ from __future__ import annotations
 
 import argparse
 import sys
-from datetime import datetime
+from datetime import date, datetime
 
-from . import config, db, download, ingestao, manifesto, medicao
+from . import (atualizacao, chunking, config, db, download, indexacao, ingestao,
+               manifesto, medicao, verificacao)
 
+
+# ---------------------------------------------------------------- utilidades
+
+def _registrar_manifesto(conn, arquivos) -> None:
+    with conn.cursor() as cur:
+        for a in arquivos:
+            cur.execute(
+                """
+                INSERT INTO ingestao_arquivos (arquivo_url, base, ano, tamanho_texto, status)
+                VALUES (%s, %s, %s, %s, 'pendente')
+                ON CONFLICT (arquivo_url) DO UPDATE SET
+                    tamanho_texto = EXCLUDED.tamanho_texto,
+                    visto_em = now()
+                """,
+                (a.url, a.base, a.ano, a.tamanho_texto),
+            )
+    conn.commit()
+
+
+def _versao_de(args) -> str:
+    return getattr(args, "versao", None) or chunking.versao(args.alvo, args.sobrepor)
+
+
+def _carregar(conn, arquivo, forcar_download: bool) -> ingestao.Estatisticas | None:
+    """Baixa e carrega um arquivo. Devolve None se o conteúdo não mudou.
+
+    O curto-circuito por sha256 do arquivo inteiro é o que faz a segunda execução
+    seguida não abrir sequer o CSV.
+    """
+    caminho, cabecalhos = download.baixar(arquivo, forcar=forcar_download)
+    if cabecalhos:
+        # Vem do GET que acabou de escrever o arquivo: descreve exatamente os
+        # bytes que temos. É o que faz a execução de amanhã poder pular por ETag.
+        atualizacao.registrar_download(
+            conn, arquivo.url, cabecalhos, caminho.stat().st_size
+        )
+
+    print("  calculando sha256 do arquivo...", flush=True)
+    hash_arquivo = db.sha256_arquivo(caminho)
+
+    registro = ingestao.registro_do_arquivo(conn, arquivo.url)
+    if (registro and registro["status"] == "concluido"
+            and registro["hash_arquivo"] == hash_arquivo):
+        print("  conteúdo idêntico ao da última carga — nada a fazer")
+        return None
+
+    inicio = datetime.now()
+    try:
+        est = ingestao.carregar_arquivo(conn, arquivo, caminho, hash_arquivo)
+    except Exception as exc:
+        conn.rollback()
+        with conn.cursor() as cur:
+            cur.execute(
+                "UPDATE ingestao_arquivos SET status='erro', erro=%s WHERE arquivo_url=%s",
+                (str(exc)[:2000], arquivo.url),
+            )
+        conn.commit()
+        raise
+    decorrido = (datetime.now() - inicio).total_seconds()
+    print(f"  {est.novos:,} novos, {est.alterados:,} alterados, "
+          f"{est.removidos:,} removidos, {est.intactos:,} intactos "
+          f"em {decorrido:,.0f}s")
+    return est
+
+
+def _chunkar(args, ano: int | None = None, silencioso: bool = False) -> indexacao.Resultado:
+    versao = _versao_de(args)
+    with db.conectar() as conn:
+        return indexacao.chunkar_pendentes(
+            conn, versao, ano=ano, alvo=args.alvo, minimo=args.minimo,
+            maximo=args.maximo, sobrepor=args.sobrepor, silencioso=silencioso,
+        )
+
+
+def _salvar_relatorio(texto: str, nome: str) -> None:
+    config.RELATORIOS_DIR.mkdir(parents=True, exist_ok=True)
+    destino = config.RELATORIOS_DIR / f"{nome}-{datetime.now():%Y%m%d-%H%M}.txt"
+    destino.write_text(texto, encoding="utf-8")
+    print(f"\nrelatório salvo em {destino.relative_to(config.RAIZ)}")
+
+
+# ------------------------------------------------------------------ comandos
 
 def cmd_migrar(_args) -> int:
     aplicadas = db.migrar()
-    if aplicadas:
-        for nome in aplicadas:
-            print(f"aplicada: {nome}")
-    else:
+    for nome in aplicadas:
+        print(f"aplicada: {nome}")
+    if not aplicadas:
         print("nenhuma migração pendente")
     return 0
 
@@ -36,20 +122,7 @@ def cmd_manifesto(args) -> int:
         print(f"  {a.ano}  {a.tamanho_texto:>12}  {a.url.rsplit('/', 1)[-1]}")
 
     with db.conectar() as conn:
-        with conn.cursor() as cur:
-            for a in arquivos:
-                cur.execute(
-                    """
-                    INSERT INTO ingestao_arquivos
-                        (arquivo_url, base, ano, tamanho_texto, status)
-                    VALUES (%s, %s, %s, %s, 'pendente')
-                    ON CONFLICT (arquivo_url) DO UPDATE SET
-                        tamanho_texto = EXCLUDED.tamanho_texto,
-                        visto_em = now()
-                    """,
-                    (a.url, a.base, a.ano, a.tamanho_texto),
-                )
-        conn.commit()
+        _registrar_manifesto(conn, arquivos)
     print(f"\n{len(arquivos)} arquivos registrados em ingestao_arquivos.")
     return 0
 
@@ -63,47 +136,174 @@ def cmd_ingerir(args) -> int:
     arquivo = alvos[0]
 
     print(f"Ingerindo acórdãos de {arquivo.ano} ({arquivo.tamanho_texto})")
-    caminho = download.baixar(arquivo, forcar=args.forcar_download)
+    with db.conectar() as conn:
+        _registrar_manifesto(conn, [arquivo])
+        with atualizacao.trava_exclusiva(conn):
+            est = _carregar(conn, arquivo, forcar_download=args.forcar_download)
+    if est is None:
+        return 0
 
-    print("  calculando sha256 do arquivo...")
-    hash_arquivo = db.sha256_arquivo(caminho)
+    if not args.sem_chunk:
+        print("\nChunking do que entrou...")
+        resultado = _chunkar(args, ano=args.ano)
+        print(f"  {resultado.chunks:,} chunks de {resultado.secoes:,} seções")
 
+    with db.conectar() as conn:
+        texto = medicao.relatorio(conn, est, versao=_versao_de(args))
+    print(texto)
+    _salvar_relatorio(texto, f"fase1-ingestao-{args.ano}")
+    return 0
+
+
+def cmd_construir(args) -> int:
+    """Do banco vazio ao recorte pronto. Retomável: pula o que já está concluído."""
+    print("== migrações")
+    for nome in db.migrar():
+        print(f"  aplicada: {nome}")
+
+    print("\n== manifesto")
+    _, arquivos = manifesto.baixar_manifesto()
+    recorte = manifesto.acordaos_do_recorte(arquivos, args.ano_inicial)
+    if not recorte:
+        print("erro: nenhum arquivo de acórdão no recorte", file=sys.stderr)
+        return 1
+    print(f"  {len(recorte)} arquivos: {', '.join(str(a.ano) for a in recorte)}")
+
+    with db.conectar() as conn:
+        _registrar_manifesto(conn, arquivos)
+        with atualizacao.trava_exclusiva(conn):
+            for arquivo in recorte:
+                print(f"\n== {arquivo.ano} ({arquivo.tamanho_texto})")
+                _carregar(conn, arquivo, forcar_download=False)
+
+            if not args.sem_chunk:
+                print(f"\n== chunking (versão {_versao_de(args)})")
+                inicio = datetime.now()
+                resultado = _chunkar(args)
+                decorrido = (datetime.now() - inicio).total_seconds()
+                print(f"  {resultado.chunks:,} chunks de {resultado.secoes:,} seções "
+                      f"em {decorrido:,.0f}s")
+
+    print("\n== medição")
+    with db.conectar() as conn:
+        texto = medicao.relatorio(conn, versao=_versao_de(args))
+    print(texto)
+    _salvar_relatorio(texto, "fase1-construcao")
+    return 0
+
+
+def cmd_chunkar(args) -> int:
+    versao = _versao_de(args)
+    if args.refazer:
+        with db.conectar() as conn:
+            removidos = indexacao.apagar_versao(conn, versao, args.ano)
+        print(f"  {removidos:,} chunks da versão {versao} removidos")
+
+    print(f"Chunking versão {versao} "
+          f"(alvo {args.alvo}, mín {args.minimo}, máx {args.maximo}, "
+          f"sobreposição {args.sobrepor})")
     inicio = datetime.now()
-    with db.conectar() as conn:
-        try:
-            est = ingestao.carregar_arquivo(conn, arquivo, caminho, hash_arquivo)
-        except Exception as exc:
-            conn.rollback()
-            with conn.cursor() as cur:
-                cur.execute(
-                    "UPDATE ingestao_arquivos SET status='erro', erro=%s WHERE arquivo_url=%s",
-                    (str(exc)[:2000], arquivo.url),
-                )
-            conn.commit()
-            raise
-        decorrido = (datetime.now() - inicio).total_seconds()
-        print(f"\n  {est.registros_carregados:,} acórdãos em {decorrido:,.0f}s "
-              f"({est.registros_carregados / max(decorrido, 1):,.0f}/s)")
-
-        texto = medicao.relatorio(conn, est)
-    print(texto)
-    _salvar_relatorio(texto, f"fase0-ingestao-{args.ano}")
+    resultado = _chunkar(args, ano=args.ano)
+    decorrido = (datetime.now() - inicio).total_seconds()
+    print(f"\n  {resultado.chunks:,} chunks de {resultado.secoes:,} seções "
+          f"em {decorrido:,.0f}s")
+    if resultado.chunks:
+        print(f"  {resultado.chunks / max(decorrido, 1):,.0f} chunks/s")
     return 0
 
 
-def cmd_medir(_args) -> int:
+def cmd_atualizar(args) -> int:
+    """Ponto de entrada do cron. Idempotente por construção."""
+    hoje = date.today()
+    _, arquivos = manifesto.baixar_manifesto()
+    recorte = manifesto.acordaos_do_recorte(arquivos, args.ano_inicial)
+
+    totais = {"novos": 0, "alterados": 0, "removidos": 0, "intactos": 0}
+    falhas: list[tuple[int | None, str]] = []
     with db.conectar() as conn:
-        texto = medicao.relatorio(conn)
+        _registrar_manifesto(conn, arquivos)
+        with atualizacao.trava_exclusiva(conn):
+            urls = [a.url for a in recorte]
+            completo = args.completo or atualizacao.varredura_completa_devida(conn, urls)
+            print(f"Modo: {'varredura completa' if completo else 'incremental'}")
+
+            for arquivo in recorte:
+                # Cada arquivo é isolado: numa execução de cron, uma falha de
+                # rede no terceiro dos cinco não pode impedir que os outros dois
+                # sejam olhados. O erro fica registrado e o comando sai != 0.
+                try:
+                    cabecalho = atualizacao.cabecalhos(arquivo.url)
+                    registro = ingestao.registro_do_arquivo(conn, arquivo.url)
+                    baixar, forcar, motivo = atualizacao.decidir(
+                        arquivo, registro, cabecalho, hoje, completo
+                    )
+                    print(f"\n== {arquivo.ano}: "
+                          f"{'baixar' if baixar else 'pular'} — {motivo}")
+                    if not baixar:
+                        continue
+                    est = _carregar(conn, arquivo, forcar_download=forcar)
+                    if est is not None:
+                        for chave in totais:
+                            totais[chave] += getattr(est, chave)
+                except Exception as exc:
+                    conn.rollback()
+                    falhas.append((arquivo.ano, f"{type(exc).__name__}: {exc}"))
+                    print(f"\n== {arquivo.ano}: FALHOU — {type(exc).__name__}: {exc}",
+                          file=sys.stderr)
+                    with conn.cursor() as cur:
+                        cur.execute(
+                            "UPDATE ingestao_arquivos SET erro = %s, visto_em = now()"
+                            " WHERE arquivo_url = %s",
+                            (str(exc)[:2000], arquivo.url),
+                        )
+                    conn.commit()
+
+            resultado = _chunkar(args, silencioso=True)
+
+    print("\n" + "=" * 60)
+    print(f"ATUALIZAÇÃO {datetime.now():%Y-%m-%d %H:%M}")
+    print(f"  novos ........ {totais['novos']:,}")
+    print(f"  alterados .... {totais['alterados']:,}")
+    print(f"  removidos .... {totais['removidos']:,}")
+    print(f"  intactos ..... {totais['intactos']:,}")
+    print(f"  chunks novos . {resultado.chunks:,}")
+    if falhas:
+        print(f"  FALHAS ....... {len(falhas)}")
+        for ano, mensagem in falhas:
+            print(f"    {ano}: {mensagem}")
+    print("=" * 60)
+    return 1 if falhas else 0
+
+
+def cmd_verificar(args) -> int:
+    versao = _versao_de(args)
+    print(f"Verificando invariantes da versão {versao} — varredura completa, "
+          "pode levar alguns minutos.\n", flush=True)
+    with db.conectar() as conn:
+        resultados, ok = verificacao.verificar(conn, versao, args.maximo)
+    texto = verificacao.formatar(resultados, versao, ok)
     print(texto)
-    _salvar_relatorio(texto, "fase0-medicao")
+    _salvar_relatorio(texto, "fase1-verificacao")
+    return 0 if ok else 1
+
+
+def cmd_medir(args) -> int:
+    with db.conectar() as conn:
+        texto = medicao.relatorio(conn, versao=_versao_de(args))
+    print(texto)
+    _salvar_relatorio(texto, "fase1-medicao")
     return 0
 
 
-def _salvar_relatorio(texto: str, nome: str) -> None:
-    config.RELATORIOS_DIR.mkdir(parents=True, exist_ok=True)
-    destino = config.RELATORIOS_DIR / f"{nome}-{datetime.now():%Y%m%d-%H%M}.txt"
-    destino.write_text(texto, encoding="utf-8")
-    print(f"\nrelatório salvo em {destino.relative_to(config.RAIZ)}")
+# --------------------------------------------------------------------- parser
+
+def _opcoes_de_chunking(p) -> None:
+    p.add_argument("--alvo", type=int, default=chunking.ALVO)
+    p.add_argument("--minimo", type=int, default=chunking.MINIMO)
+    p.add_argument("--maximo", type=int, default=chunking.MAXIMO)
+    p.add_argument("--sobrepor", type=int, default=chunking.SOBREPOR)
+    p.add_argument("--versao", default=None,
+                   help="rótulo da versão; por padrão é derivado de --alvo e --sobrepor")
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -116,14 +316,40 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--ano-inicial", type=int, default=None)
     p.set_defaults(func=cmd_manifesto)
 
+    p = sub.add_parser("construir", help="do zero ao recorte carregado e chunkado")
+    p.add_argument("--ano-inicial", type=int, default=None)
+    p.add_argument("--sem-chunk", action="store_true")
+    _opcoes_de_chunking(p)
+    p.set_defaults(func=cmd_construir)
+
     p = sub.add_parser("ingerir", help="baixa e carrega um ano de acórdãos")
     p.add_argument("--ano", type=int, required=True)
     p.add_argument("--forcar-download", action="store_true")
+    p.add_argument("--sem-chunk", action="store_true")
+    _opcoes_de_chunking(p)
     p.set_defaults(func=cmd_ingerir)
 
-    sub.add_parser("medir", help="relatório de medição sobre o que está no banco").set_defaults(
-        func=cmd_medir
-    )
+    p = sub.add_parser("chunkar", help="gera chunks a partir das seções já carregadas")
+    p.add_argument("--ano", type=int, default=None)
+    p.add_argument("--refazer", action="store_true",
+                   help="apaga os chunks desta versão antes de gerar")
+    _opcoes_de_chunking(p)
+    p.set_defaults(func=cmd_chunkar)
+
+    p = sub.add_parser("atualizar", help="relê o manifesto e reprocessa só o que mudou")
+    p.add_argument("--ano-inicial", type=int, default=None)
+    p.add_argument("--completo", action="store_true",
+                   help="força a varredura completa em vez de esperar o ciclo de 7 dias")
+    _opcoes_de_chunking(p)
+    p.set_defaults(func=cmd_atualizar)
+
+    p = sub.add_parser("verificar", help="confere as invariantes do corpus")
+    _opcoes_de_chunking(p)
+    p.set_defaults(func=cmd_verificar)
+
+    p = sub.add_parser("medir", help="relatório de medição sobre o que está no banco")
+    _opcoes_de_chunking(p)
+    p.set_defaults(func=cmd_medir)
 
     args = parser.parse_args(argv)
     return args.func(args)

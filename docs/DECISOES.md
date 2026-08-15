@@ -165,14 +165,14 @@ resolvidas por medição em vez de opinião. Também serve de semente e gabarito
 
 ---
 
-## D-012 — Idempotência por arquivo na Fase 0 · provisória
+## D-012 — Idempotência por arquivo na Fase 0 · superada por [D-022](#d-022)
 
 **Decisão.** Carregar um arquivo apaga primeiro os acórdãos daquele `arquivo_origem` e recarrega tudo.
 
 **Por quê.** Simples e correto. Reprocessar um ano custa minutos.
 
 **Revisão.** Fase 1, quando o cron diário passar a rodar sobre os cinco anos: aí vale carga incremental por
-`hash_conteudo`, que já é gravado.
+`hash_conteudo`, que já é gravado. *Feita em 15/08/2026: ver D-022.*
 
 ---
 
@@ -221,3 +221,167 @@ wrapper `./teiu` chama `.venv/bin/python` diretamente e mantém apenas `src/` no
 **Consequência.** `vendor/` fica obsoleto e pode ser removido (`rm -rf vendor`) — já estava fora do
 versionamento, como `.venv/`. Não é preciso ativar o virtualenv: o wrapper aponta para o interpretador. Se
 `.venv` não existir, `./teiu` falha com a instrução de criá-lo em vez de cair no Python do sistema.
+
+---
+
+## D-018 — Chunking é transformação banco→banco, versionada · vigente
+
+**Contexto.** O plano original tratava o chunking como etapa do parsing do CSV. Até a Fase 2 fechar a
+avaliação de [D-011](#d-011), rechunkar é a operação que mais vai se repetir.
+
+**Decisão.** `./teiu chunkar` lê `acordao_secoes` e escreve `acordao_chunks`, marcado com
+`versao_pipeline`. Não é etapa da ingestão. A chave única é `(secao_id, versao_pipeline, sequencia)`.
+
+**Por quê.** Acoplado ao parsing, cada tentativa de chunking custaria baixar e reprocessar 1,97 GB;
+desacoplado, custa uma varredura de tabela — **123 segundos para o ano de 2024, medido**. E como a versão
+entra na chave, duas estratégias podem coexistir no mesmo banco e ser comparadas contra o mesmo conjunto de
+avaliação, simetricamente ao que [D-004](#d-004) faz com modelos de embedding.
+
+**Consequência.** O espaço dobra enquanto duas versões convivem; a perdedora sai com um `DELETE` por
+versão. O rótulo da versão é derivado dos parâmetros (`c1-a1800-s1`), então mudar o alvo já escreve numa
+versão nova sem risco de misturar.
+
+---
+
+## D-019 — Empacotamento por parágrafo, alvo de 1.800 caracteres · provisória
+
+**Contexto.** Medição da distribuição de parágrafos em `RELATORIO`/`VOTO`: mediana de 115 caracteres, p90
+de 483, p99 de 900, e apenas **0,07%** acima de 1.800.
+
+**Decisão.** A fronteira do chunk é o parágrafo. Alvo 1.800 caracteres, mínimo 250, máximo 2.600,
+sobreposição de um parágrafo. Parágrafo que estoura o máximo desce por níveis: quebra de linha, fim de
+sentença (com exceções de abreviatura jurídica), e por último corte duro em fronteira de espaço.
+
+Quando o chunk empacotado fica abaixo do mínimo e ainda há blocos, **o alvo cede e o bloco seguinte
+entra**, até o teto. É o caso do título curto antes do argumento longo.
+
+**Por quê.** Com essa distribuição, praticamente toda fronteira de chunk cai em fronteira de parágrafo — o
+corte no meio da frase deixa de ser regra e vira exceção medida. O caminho de corte duro existe porque as
+30 maiores seções contêm 26 parágrafos acima de 2.600 caracteres, o maior com **80.612**: são tabelas
+achatadas pela limpeza de HTML.
+
+A absorção para a frente entrou depois da primeira carga completa, ao medir chunks abaixo do mínimo. A
+primeira leitura do número — 2,7% do corpus — estava errada, e a correção importa: **2,5 pontos daqueles
+2,7 eram seções inteiras que cabem num chunk só** (sumário de 28 caracteres, quórum), que devem mesmo ser
+curtas. O defeito de verdade, chunk curto *dentro* de uma seção maior, era **0,16%**; com a absorção caiu
+para **0,01%**, medido sobre 4.000 seções multi-chunk reais.
+
+**Consequência.** **1.224.449 chunks no recorte**, medido — contra a projeção de ~0,9 milhão, que ignorava
+sobreposição e folga de empacotamento. É esse número que dimensiona o tempo de embedding e o índice HNSW da
+Fase 2. Mediana de 1.593 caracteres, média de 1.460. O rótulo da versão passou de `c1` para `c2` quando a
+regra de empacotamento mudou; `c1` foi descartada em vez de mantida para comparação, porque tinha defeito
+conhecido e nada a comparar.
+
+**Revisão.** Ao fim da Fase 2, contra o conjunto de avaliação de [D-011](#d-011). O alvo é a decisão desta
+fase com maior efeito a jusante e a única que não pode ser resolvida dentro dela.
+
+---
+
+## D-020 — O chunk é uma fatia, não uma remontagem · vigente
+
+**Decisão.** `chunk.texto` é definido como `secao.texto[char_inicio:char_fim]`. O chunker calcula
+fronteiras; o texto sai de uma fatia. Nunca da concatenação dos parágrafos que couberam.
+
+**Por quê.** É o que faz a invariante de JUR07 valer por construção em vez de por esperança. Remontar
+introduziria a chance de o texto exibido não ser exatamente o texto do documento — e a rastreabilidade
+seria decorativa. `./teiu verificar` confere a invariante em varredura completa: **261.858 chunks,
+zero divergências, 48 segundos**.
+
+**Consequência.** O texto do chunk fica duplicado em relação à seção, ~2 GB no recorte. A alternativa —
+guardar só offsets e materializar por `substr()` — foi descartada porque a coluna `tsv` gerada precisa do
+texto na própria linha, e porque `substr` sobre seção TOASTed descomprime o valor inteiro. Mesmo raciocínio
+de [D-016](#d-016).
+
+---
+
+## D-021 — `tsvector` com peso: prefixo `B`, corpo `A` · vigente
+
+**Contexto.** O plano indexava `prefixo || ' ' || texto` sem distinção.
+
+**Decisão.** `setweight(to_tsvector('pt_unaccent', prefixo_contextual), 'B') ||
+setweight(to_tsvector('pt_unaccent', texto), 'A')`, como coluna gerada.
+
+**Por quê.** Sem peso, cada um dos ~15 chunks de um acórdão carrega "Plenário", o nome do relator e o
+número do processo com a mesma força do argumento — e uma consulta por relator competiria com o conteúdo.
+Com peso, o prefixo continua buscável, que é o que JUR04 quer, sem dominar o ranqueamento.
+
+**Consequência.** A Fase 2 herda um vetor pronto para `ts_rank_cd` com pesos por posição. Verificado em
+pg16: a expressão é aceita como `GENERATED ALWAYS ... STORED`, e `ts_rank_cd` devolve 1,0 para acerto no
+corpo contra 0,5 para acerto no prefixo.
+
+---
+
+## D-022 — Carga incremental por `hash_conteudo` · vigente
+
+**Contexto.** Revisão prevista em [D-012](#d-012).
+
+**Decisão.** O diff é por registro. Chave ausente do banco insere; `hash_conteudo` igual não toca em nada;
+diferente apaga e reinsere; chave que sumiu do CSV é removida. `criado_em` é preservado no registro
+alterado — passa a significar "quando vimos pela primeira vez".
+
+**Por quê.** O motivo não existia na Fase 0 e existe agora: a partir da Fase 2, apagar um acórdão cascateia
+para seus chunks e para seus embeddings. Recarregar 2022 porque um acórdão foi retificado jogaria fora
+horas de CPU de 20 mil acórdãos intactos.
+
+**Consequência.** Um registro intacto não recebe nem `UPDATE` de `atualizado_em`. Há dois curto-circuitos
+antes do diff: ETag igual ao da última carga não baixa, e sha256 do arquivo igual não abre o CSV. Acórdão
+que passa a sigiloso não entra em `vistos` e é removido pela reconciliação — o filtro de [D-013](#d-013)
+passou a valer também para quem já estava dentro.
+
+---
+
+## D-023 — O ETag do TCU não é sinal de mudança de conteúdo · vigente
+
+**Contexto.** Ao desenhar o cron, medi os cabeçalhos dos cinco arquivos do recorte. Todos foram
+republicados **na mesma janela de 28 segundos** (14/08/2026, 18:09:44 a 18:10:12), com ETag e
+`last-modified` novos. O conteúdo, porém, era o mesmo: `content-length` idêntico ao do arquivo local e
+sha256 do último MB — obtido por `Range`, que o CDN aceita — igual ao nosso.
+
+**Decisão.** O gatilho de download é `content-length` divergente, mais uma varredura completa a cada 7
+dias. Ano corrente e anterior são baixados sempre. ETag igual ao da última carga é usado só na direção
+segura: garante que não mudou, e pula.
+
+**Por quê.** É republicação em bloco da base inteira, não edição de um ano. `If-None-Match` funciona
+(devolve 304 corretamente), mas expira todo dia — um cron que confiasse nele baixaria 1,97 GB por dia e
+concluiria "tudo mudou", quando a detecção precisa acontecer no nível do registro de qualquer forma.
+
+**Consequência.** Risco residual assumido: edição em ano antigo que preserve o tamanho exato do arquivo
+passa despercebida por até uma semana. Fechar essa janela custaria ~60 GB/mês contra um CDN público.
+
+---
+
+## D-024 — Execução única por advisory lock · vigente
+
+**Decisão.** `construir`, `ingerir` e `atualizar` tomam `pg_try_advisory_lock` antes de escrever. Quem não
+conseguir sai com aviso, sem tocar no banco.
+
+**Por quê.** O cron diário vai encavalar no dia da varredura completa, que é a execução longa.
+
+**Consequência.** Trava no Postgres e não em arquivo, por duas razões: o banco já é dependência
+obrigatória, e a trava morre sozinha se o processo cair — arquivo de lock órfão exigiria intervenção.
+
+---
+
+## D-025 — A lista de trabalho do chunking é fechada antes da primeira escrita · vigente
+
+**Contexto.** `chunkar` selecionava as seções pendentes com uma anti-junção (`NOT EXISTS` contra
+`acordao_chunks`) e consumia o resultado por cursor de servidor enquanto escrevia na mesma tabela por outra
+conexão. Funcionou a 1.861 chunks/s na primeira carga. Depois de um `TRUNCATE`, a mesma consulta caiu para
+**181 chunks/s** — dez vezes mais lenta, sem que nada no algoritmo tivesse mudado.
+
+**Causa.** Com a tabela recém-truncada, a estatística dizia zero linhas e o planner passou a escolher
+nested loop com sondagem por índice em vez de anti-junção por hash. Cada sondagem ficava mais cara à medida
+que a tabela crescia por baixo, e as linhas recém-inseridas — invisíveis ao snapshot do cursor — ainda
+exigiam visita ao heap para checar visibilidade. O tempo de leitura passou a depender do quanto já havia
+sido escrito.
+
+**Decisão.** `secoes_pendentes()` roda uma vez e devolve a lista de IDs **antes** de qualquer escrita. O
+laço depois busca as seções por lotes de 100 IDs.
+
+**Por quê.** Tirar o planner da jogada em vez de tentar convencê-lo. `enable_nestloop = off` ou um `ANALYZE`
+prévio consertariam este caso e deixariam a fragilidade no lugar: o desenho anterior fazia a leitura
+depender do estado da escrita, e isso não é uma questão de estatística.
+
+**Consequência.** Uma conexão em vez de duas, sem cursor de servidor. A velocidade voltou a 1.992–2.191
+chunks/s e agora independe de a tabela estar vazia ou cheia. A lista de IDs do recorte inteiro ocupa poucos
+MB. Se o processo cair no meio, a próxima execução recalcula a lista — continua retomável.

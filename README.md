@@ -11,6 +11,7 @@ V1: **TCU**, acórdãos de **2022 em diante**, via API e interface web.
 |---|---|
 | [docs/STATUS.md](docs/STATUS.md) | Estado atual — comece por aqui |
 | [docs/plano-desenvolvimento.md](docs/plano-desenvolvimento.md) | Fases, modelo de dados, riscos |
+| [docs/plano-fase-1.md](docs/plano-fase-1.md) | Detalhe da fase corrente: chunking, diff incremental, cron |
 | [docs/DECISOES.md](docs/DECISOES.md) | Decisões de projeto, com o porquê |
 | [docs/referencias-externas.md](docs/referencias-externas.md) | Fontes de dados e documentação externa |
 | [docs/analise-jurisprudencial.md](docs/analise-jurisprudencial.md) | Requisitos (JUR01–JUR21) |
@@ -27,13 +28,40 @@ docker-compose up -d          # Postgres 16 com pgvector
 python3 -m venv .venv
 .venv/bin/pip install -r requirements.txt
 
-./teiu migrar                 # aplica as migrações
-./teiu manifesto              # lê o manifesto do TCU e registra os arquivos
-./teiu ingerir --ano 2024     # baixa e carrega um ano (~400 MB)
-./teiu medir                  # relatório de medição
+./teiu construir              # do zero ao recorte 2022+ carregado e chunkado
+```
+
+`construir` é retomável: baixa o que falta, pula arquivo já concluído e chunka só o que entrou.
+
+Os demais comandos:
+
+| Comando | O que faz |
+|---|---|
+| `./teiu migrar` | aplica as migrações pendentes |
+| `./teiu manifesto` | lê o manifesto do TCU e registra os arquivos |
+| `./teiu ingerir --ano 2024` | baixa e carrega um ano só |
+| `./teiu chunkar [--alvo 2400] [--refazer]` | gera chunks a partir das seções já carregadas |
+| `./teiu atualizar` | relê o manifesto e reprocessa só o que mudou — é o que o cron chama |
+| `./teiu verificar` | confere as invariantes do corpus; sai com código ≠ 0 se falhar |
+| `./teiu medir` | relatório de medição |
+
+Atualização diária, sem daemon nem orquestrador:
+
+```cron
+30 6 * * * cd /caminho/para/teiu && ./teiu atualizar >> relatorios/atualizacao.log 2>&1
 ```
 
 Os CSVs baixados ficam em `dados/` e os relatórios em `relatorios/`; ambos fora do versionamento.
+
+## Testes
+
+```bash
+.venv/bin/pip install -r requirements-dev.txt
+.venv/bin/python -m pytest
+```
+
+Os testes de chunking, prefixo e limpeza são funções puras e rodam sem banco. Os do diff incremental usam o
+Postgres de verdade, num `arquivo_origem` sintético, e pulam se o banco não estiver de pé.
 
 O wrapper `./teiu` usa o interpretador de `.venv` e põe `src/` no `PYTHONPATH`; não é preciso ativar o
 virtualenv. Ver [D-017](docs/DECISOES.md).
@@ -42,13 +70,19 @@ virtualenv. Ver [D-017](docs/DECISOES.md).
 
 ```
 migrations/       SQL versionado, aplicado em ordem por `./teiu migrar`
+tests/            pytest; puro por padrão, banco só no teste de diff
 src/teiu/
   config.py       configuração por variáveis de ambiente
   db.py           conexão e runner de migrações
   manifesto.py    leitura do manifesto de arquivos do TCU
   download.py     download com cache em disco
   limpeza.py      remoção de HTML preservando parágrafos
-  ingestao.py     parsing do CSV e carga no Postgres
+  ingestao.py     parsing do CSV e carga incremental por hash
+  chunking.py     divisão da seção em chunks, com offsets exatos
+  prefixo.py      prefixo contextual determinístico
+  indexacao.py    chunking como transformação banco→banco
+  atualizacao.py  política de atualização diária e trava de execução
+  verificacao.py  conferência das invariantes do corpus
   medicao.py      relatório de medição
   cli.py          linha de comando
 ```

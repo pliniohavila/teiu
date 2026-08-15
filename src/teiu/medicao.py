@@ -1,14 +1,17 @@
-"""Relatório de medição da Fase 0.
+"""Relatório de medição do corpus.
 
 Existe para substituir por números reais as estimativas registradas em
 docs/referencias-externas.md — em particular a contagem de acórdãos, que foi
-retirada por falta de base amostral.
+retirada por falta de base amostral, e a contagem de chunks, que dimensiona a
+Fase 2.
 """
 
 from __future__ import annotations
 
 import statistics
 from datetime import datetime
+
+from . import indexacao
 
 CONSULTAS_DISTRIBUICAO = """
 SELECT count(*)                          AS acordaos,
@@ -33,10 +36,10 @@ def _tabela(titulo: str, linhas: list[tuple], colunas: tuple[str, ...]) -> str:
     return "\n".join(saida)
 
 
-def relatorio(conn, est=None) -> str:
+def relatorio(conn, est=None, versao: str | None = None) -> str:
     partes: list[str] = [
         "=" * 78,
-        f"MEDIÇÃO — FASE 0    ({datetime.now().strftime('%Y-%m-%d %H:%M')})",
+        f"MEDIÇÃO DO CORPUS    ({datetime.now().strftime('%Y-%m-%d %H:%M')})",
         "=" * 78,
     ]
 
@@ -101,11 +104,44 @@ TAMANHO POR ACÓRDÃO (texto limpo, em caracteres)
   Total ..................... {total:,} chars
   Média / mediana ........... {razao:.1f}x   {"<-- distribuicao enviesada" if razao > 2 else ""}""")
 
+        linhas = indexacao.estatisticas(conn)
+        if linhas:
+            partes.append(_tabela(
+                "CHUNKS (por versão de pipeline)", linhas,
+                ("versão", "chunks", "acórdãos", "mín", "média", "mediana", "máx", "total"),
+            ))
+            cur.execute("""
+                SELECT versao_pipeline, secao, count(*)
+                  FROM acordao_chunks GROUP BY 1, 2 ORDER BY 1, count(*) DESC
+            """)
+            partes.append(_tabela(
+                "CHUNKS POR SEÇÃO", cur.fetchall(), ("versão", "seção", "chunks"),
+            ))
+        else:
+            partes.append("\nCHUNKS\n  nenhum chunk gerado ainda — rode `./teiu chunkar`")
+
+        cur.execute("""
+            SELECT ano, status, registros, registros_novos, registros_alterados,
+                   registros_removidos, to_char(processado_em, 'DD/MM HH24:MI')
+              FROM ingestao_arquivos
+             WHERE base = 'Acórdãos' AND ano IS NOT NULL AND processado_em IS NOT NULL
+             ORDER BY ano
+        """)
+        linhas = cur.fetchall()
+        if linhas:
+            partes.append(_tabela(
+                "ARQUIVOS PROCESSADOS", linhas,
+                ("ano", "status", "registros", "novos", "alter.", "remov.", "em"),
+            ))
+
     if est is not None:
         partes.append(f"""
 QUALIDADE DA INGESTÃO
   Registros lidos ........... {est.registros_lidos:,}
-  Carregados ................ {est.registros_carregados:,}
+  Novos ..................... {est.novos:,}
+  Alterados ................. {est.alterados:,}
+  Removidos ................. {est.removidos:,}
+  Intactos (não tocados) .... {est.intactos:,}
   Descartados (sigilosos) ... {est.sigilosos:,}
   Descartados (duplicados) .. {est.duplicados:,}
   Descartados (sem KEY) ..... {est.sem_chave:,}
@@ -124,11 +160,13 @@ OVERHEAD DE MARKUP (campos de texto)
     mediana ................. {statistics.median(est.tamanhos):,.0f} chars
     média ................... {statistics.mean(est.tamanhos):,.0f} chars""")
 
-    partes.append("""
+    partes.append(f"""
 PENDENTE — requer o modelo de embedding (Fase 2)
   Caracteres por token e tempo de embedding em CPU só podem ser medidos com o
   tokenizer do modelo escolhido. Até lá, a estimativa de 3,5 chars/token em
   docs/referencias-externas.md §1.1 continua não verificada.
+  A contagem de chunks acima{f" (versão {versao})" if versao else ""} é o insumo
+  que dimensiona o tempo de embedding e o índice HNSW.
 """)
     partes.append("=" * 78)
     return "\n".join(partes)

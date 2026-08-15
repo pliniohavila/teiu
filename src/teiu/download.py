@@ -18,14 +18,20 @@ def caminho_local(arquivo: ArquivoManifesto) -> Path:
     return config.CACHE_DIR / arquivo.url.rsplit("/", 1)[-1]
 
 
-def baixar(arquivo: ArquivoManifesto, forcar: bool = False) -> Path:
-    """Baixa o arquivo se ainda não estiver em cache. Devolve o caminho local."""
+def baixar(arquivo: ArquivoManifesto, forcar: bool = False) -> tuple[Path, dict | None]:
+    """Baixa o arquivo se ainda não estiver em cache.
+
+    Devolve `(caminho, cabecalhos)`. `cabecalhos` é `None` quando o arquivo veio
+    do cache — nesse caso não sabemos o ETag dos bytes que temos em mão, e gravar
+    um obtido depois abriria a janela de registrar o ETag de um conteúdo que não
+    é o nosso. O ETag da própria resposta do GET não tem esse problema.
+    """
     destino = caminho_local(arquivo)
     destino.parent.mkdir(parents=True, exist_ok=True)
 
     if destino.exists() and not forcar:
         print(f"  cache: {destino.name} ({destino.stat().st_size / 1024**2:,.1f} MB)")
-        return destino
+        return destino, None
 
     parcial = destino.with_suffix(destino.suffix + ".parcial")
     print(f"  baixando {arquivo.url.rsplit('/', 1)[-1]} ({arquivo.tamanho_texto})...")
@@ -37,6 +43,10 @@ def baixar(arquivo: ArquivoManifesto, forcar: bool = False) -> Path:
     ) as cliente:
         with cliente.stream("GET", arquivo.url) as resposta:
             resposta.raise_for_status()
+            cabecalhos = {
+                "etag": resposta.headers.get("etag"),
+                "last_modified": resposta.headers.get("last-modified"),
+            }
             total = int(resposta.headers.get("content-length", 0))
             baixado = 0
             marco = 0
@@ -50,4 +60,4 @@ def baixar(arquivo: ArquivoManifesto, forcar: bool = False) -> Path:
 
     parcial.replace(destino)
     print(f"  ok: {destino.stat().st_size / 1024**2:,.1f} MB")
-    return destino
+    return destino, cabecalhos

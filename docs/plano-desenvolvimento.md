@@ -188,77 +188,85 @@ Essa base também serve de semente e de gabarito para JUR05/JUR08 na Fase 4.
 
 Cada fase termina em algo verificável. A ordem é de dependência, não de importância.
 
+As caixas registram o andamento. A regra é uma só: **marcar é afirmar que existe verificação**, não que o
+código foi escrito — `- [x]` só depois que o comando roda, o teste passa ou a medição existe. Item em
+andamento fica `- [ ]` com o estado real entre parênteses, para que o documento nunca prometa mais do que
+foi conferido. A **Entrega** é a caixa que fecha a fase: só se marca quando todas as anteriores estiverem.
+
 ### Fase 0 — Fundação e medição
 
 Substituir minhas estimativas por números reais antes de dimensionar qualquer coisa.
 
-- Esqueleto do repositório, Postgres com as extensões, migrações.
-- Leitor do manifesto (`|` como delimitador, linha 1 é data, linha 2 é cabeçalho) alimentando
+- [x] Esqueleto do repositório, Postgres com as extensões, migrações.
+- [x] Leitor do manifesto (`|` como delimitador, linha 1 é data, linha 2 é cabeçalho) alimentando
   `ingestao_arquivos`.
-- Download e parsing de **um** ano, com limpeza de HTML.
-- Medir: contagem real de acórdãos, distribuição de tamanhos, caracteres por token, taxa de overhead de
+- [x] Download e parsing de **um** ano, com limpeza de HTML.
+- [x] Medir: contagem real de acórdãos, distribuição de tamanhos, caracteres por token, taxa de overhead de
   markup, tempo de embedding em CPU.
-
-**Entrega:** números reais que confirmam ou corrigem o recorte de 2022+, e a decisão de máquina.
+- [x] **Entrega:** números reais que confirmam ou corrigem o recorte de 2022+, e a decisão de máquina.
 
 ### Fase 1 — Ingestão completa e modelo de dados *(JUR01, base de JUR07)*
 
-- Ingestão idempotente do recorte, retomável por arquivo, com `hash_conteudo` detectando alteração.
-- Filtro de `SITUACAO` sigilosa.
-- Segmentação nativa em `acordao_secoes`; chunking respeitando fronteiras de seção, com offsets.
-- Prefixo determinístico.
-- Derivação de `url_processo`.
-- Cron diário relendo o manifesto e reprocessando só o que mudou.
+Detalhada em [plano-fase-1.md](plano-fase-1.md), com as medições que corrigiram duas premissas desta seção.
 
-**Entrega:** corpus 2022+ carregado, reprodutível do zero por um comando.
+- [x] Ingestão idempotente do recorte, retomável por arquivo, com `hash_conteudo` detectando alteração.
+- [x] Filtro de `SITUACAO` sigilosa.
+- [x] Segmentação nativa em `acordao_secoes`; chunking respeitando fronteiras de seção, com offsets.
+- [x] Prefixo determinístico.
+- [x] Derivação de `url_processo`.
+- [ ] Cron diário relendo o manifesto e reprocessando só o que mudou. *(`./teiu atualizar` implementado e
+  verificado — varredura completa encontrou os cinco arquivos idênticos, e a execução seguinte foi no-op em
+  4s sem baixar nada; D-023 e D-024 registradas. Falta só instalar a linha no `crontab`, que é a única coisa
+  fora do repositório.)*
+- [ ] **Entrega:** corpus 2022+ carregado, reprodutível do zero por um comando. *(102.303 acórdãos e
+  1.224.449 chunks carregados; `./teiu construir` repetido é no-op em 6s e `./teiu verificar` passa nas dez
+  invariantes. Fica destravada quando o `crontab` acima for instalado.)*
 
 ### Fase 2 — Busca híbrida e API *(JUR02, JUR03, JUR04)*
 
-- Serviço local de embedding, isolado atrás de uma interface (para permitir troca).
-- Embedding do corpus e das consultas.
-- Busca híbrida: `ts_rank_cd` sobre `tsv` + distância de cosseno no `pgvector`, fundidas por RRF.
-- Filtros por processo, relator, data, colegiado, tipo de processo — SQL puro, combináveis com a busca.
-- Endpoints REST e paginação.
-- **Avaliação automática** contra a Jurisprudência Selecionada; pesos da fusão ajustados por essa métrica.
-
-**Entrega:** busca funcionando com recall medido, não presumido.
+- [ ] Serviço local de embedding, isolado atrás de uma interface (para permitir troca).
+- [ ] Embedding do corpus e das consultas.
+- [ ] Busca híbrida: `ts_rank_cd` sobre `tsv` + distância de cosseno no `pgvector`, fundidas por RRF.
+- [ ] Filtros por processo, relator, data, colegiado, tipo de processo — SQL puro, combináveis com a busca.
+- [ ] Endpoints REST e paginação.
+- [ ] **Avaliação automática** contra a Jurisprudência Selecionada; pesos da fusão ajustados por essa
+  métrica.
+- [ ] **Entrega:** busca funcionando com recall medido, não presumido.
 
 ### Fase 3 — Interface web
 
-- Busca com filtros, resultados com trecho destacado, visualização do inteiro teor.
-- Cada resultado exibe a âncora completa de JUR07: acórdão, colegiado, relator, data, trecho literal e
+- [ ] Busca com filtros, resultados com trecho destacado, visualização do inteiro teor.
+- [ ] Cada resultado exibe a âncora completa de JUR07: acórdão, colegiado, relator, data, trecho literal e
   link permanente.
-
-**Entrega:** produto utilizável por quem não fala HTTP.
+- [ ] **Entrega:** produto utilizável por quem não fala HTTP.
 
 ### Fase 4 — Linhas de entendimento *(JUR05, JUR06, JUR08)*
 
 Primeiro uso de LLM externo.
 
-- Derivação de linhas a partir do corpus, com a Jurisprudência Selecionada como semente e gabarito.
-- Agrupamento por colegiado (JUR06).
-- Tabela de vínculos tese↔acórdão com trecho de sustentação (JUR08).
-- Revisão humana das primeiras linhas antes de expor.
-
-**Entrega:** navegação por assunto, com rastreabilidade de origem.
+- [ ] Derivação de linhas a partir do corpus, com a Jurisprudência Selecionada como semente e gabarito.
+- [ ] Agrupamento por colegiado (JUR06).
+- [ ] Tabela de vínculos tese↔acórdão com trecho de sustentação (JUR08).
+- [ ] Revisão humana das primeiras linhas antes de expor.
+- [ ] **Entrega:** navegação por assunto, com rastreabilidade de origem.
 
 ### Fase 5 — Validação de teses *(JUR15)*
 
-- Entrada em texto livre → recuperação → classificação em `consolidado`, `divergente`, `inovador`, com os
-  acórdãos que sustentam cada uma.
-- `divergente` avaliado em tempo de consulta sobre o conjunto recuperado, comparando colegiados do TCU.
+- [ ] Entrada em texto livre → recuperação → classificação em `consolidado`, `divergente`, `inovador`, com
+  os acórdãos que sustentam cada uma.
+- [ ] `divergente` avaliado em tempo de consulta sobre o conjunto recuperado, comparando colegiados do TCU.
   Sem tabela persistente de divergências — isso é JUR09, fora da V1.
-- `consolidado` ancorado nas Súmulas (campo `VIGENTE`) e no volume de acórdãos convergentes.
-- `grounding_score` local: toda citação devolvida é conferida contra os chunks efetivamente enviados; o que
-  não bate é marcado, não exibido como fato.
-- Conjunto de referência de ~30 teses classificadas por você, para medir antes de liberar.
-
-**Entrega:** o requisito de maior risco do produto, com medição de acerto.
+- [ ] `consolidado` ancorado nas Súmulas (campo `VIGENTE`) e no volume de acórdãos convergentes.
+- [ ] `grounding_score` local: toda citação devolvida é conferida contra os chunks efetivamente enviados; o
+  que não bate é marcado, não exibido como fato.
+- [ ] Conjunto de referência de ~30 teses classificadas por você, para medir antes de liberar.
+- [ ] **Entrega:** o requisito de maior risco do produto, com medição de acerto.
 
 ### Fase 6 — Exportação e citação *(JUR20, JUR21)*
 
-- Export em DOCX, PDF e JSON com todas as citações e links permanentes.
-- Referências ABNT.
+- [ ] Export em DOCX, PDF e JSON com todas as citações e links permanentes.
+- [ ] Referências ABNT.
+- [ ] **Entrega:** exportação com citação completa, liberada só depois de resolvido o bloqueio abaixo.
 
 **Bloqueio conhecido:** a licença de uso dos dados abertos do TCU precisa estar esclarecida antes de
 liberar exportação, porque exportar redistribui conteúdo. Ver

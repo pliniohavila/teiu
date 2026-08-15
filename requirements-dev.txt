@@ -1,0 +1,4 @@
+# Só para rodar os testes. A aplicação continua com as duas dependências de
+# requirements.txt.
+-r requirements.txt
+pytest>=8.0
