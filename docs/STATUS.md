@@ -2,8 +2,10 @@
 
 *Atualizado em 15/08/2026.*
 
-**Fase atual:** Fase 1 entregue e verificada, com uma pendência fora do repositório — a linha do `crontab`
-não foi instalada. Próxima: Fase 2 (busca híbrida e API), que não depende disso.
+**Fase atual:** Fase 1 concluída. Próxima: Fase 2 (busca híbrida e API).
+
+**O corpus está congelado na publicação do TCU de 14/08/2026**, por decisão
+([D-026](DECISOES.md#d-026)): a atualização diária não foi agendada, e `./teiu atualizar` roda sob demanda.
 
 ---
 
@@ -12,7 +14,7 @@ não foi instalada. Próxima: Fase 2 (busca híbrida e API), que não depende di
 | Fase | Estado |
 |---|---|
 | 0 — Fundação e medição | ✅ concluída |
-| 1 — Ingestão completa e modelo de dados | ✅ verificada · ⬜ `crontab` a instalar |
+| 1 — Ingestão completa e modelo de dados | ✅ concluída (cron suspenso por [D-026](DECISOES.md#d-026)) |
 | 2 — Busca híbrida e API | ⬜ próxima |
 | 3 — Interface web | ⬜ |
 | 4 — Linhas de entendimento (JUR05/06/08) | ⬜ |
@@ -96,15 +98,22 @@ corpus inteiro.
 
 ---
 
-## O que a Fase 1 deixou pendente
+## O que a Fase 1 deixou de fora, e por quê
 
-**A linha do `crontab` não foi instalada.** `./teiu atualizar` está pronto e verificado nos dois modos, mas
-agendá-lo é mudança na máquina, fora do repositório. É o único item que separa a Fase 1 da caixa de entrega
-em [plano-desenvolvimento.md](plano-desenvolvimento.md):
+**Atualização diária suspensa** ([D-026](DECISOES.md#d-026)). O mecanismo está pronto e verificado; o que
+não existe é o agendamento. Consequência a não esquecer: o recorte envelhece a partir de 14/08/2026, e
+**2026 é o ano mais afetado** — tem 11.096 acórdãos contra 18.577 em 2025, porque o ano está em curso. Toda
+afirmação sobre jurisprudência recente carrega essa data de corte.
+
+Retomar é uma linha, e a primeira execução recupera todo o intervalo — o diff é por registro, não por
+janela de tempo:
 
 ```cron
 30 6 * * * cd /home/senhor/teiu && ./teiu atualizar >> relatorios/atualizacao.log 2>&1
 ```
+
+Até lá, `./teiu atualizar` continua disponível sob demanda. Os CSVs em `dados/` (1,97 GB) devem ser
+preservados: são eles que reconstroem o banco do zero sem rebaixar nada.
 
 **Caracteres por token e tempo de embedding em CPU** continuam sem medição — dependem do tokenizer do
 modelo, que só é escolhido na Fase 2. A estimativa de 3,5 caracteres por token segue não verificada. O que

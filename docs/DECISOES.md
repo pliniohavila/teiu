@@ -385,3 +385,31 @@ depender do estado da escrita, e isso não é uma questão de estatística.
 **Consequência.** Uma conexão em vez de duas, sem cursor de servidor. A velocidade voltou a 1.992–2.191
 chunks/s e agora independe de a tabela estar vazia ou cheia. A lista de IDs do recorte inteiro ocupa poucos
 MB. Se o processo cair no meio, a próxima execução recalcula a lista — continua retomável.
+
+---
+
+## D-026 — Atualização diária suspensa; corpus congelado em 14/08/2026 · provisória
+
+**Contexto.** `./teiu atualizar` está implementado e verificado nos dois modos — varredura completa e
+incremental por ETag ([D-023](#d-023)). Falta apenas agendá-lo.
+
+**Decisão.** Não instalar a linha no `crontab`. O trabalho segue sobre o corpus já baixado, que corresponde
+à publicação do TCU de **14/08/2026**.
+
+**Por quê.** Nada nas fases 2 a 5 depende de corpus fresco: busca híbrida, avaliação de recuperação, linhas
+de entendimento e validação de tese medem-se igualmente bem sobre um recorte estável. E um corpus que não
+se move é melhor base de comparação enquanto a Fase 2 estiver ajustando chunking e modelo de embedding
+contra o conjunto de avaliação de [D-011](#d-011) — atualização no meio da medição introduziria variação
+que não é do que se quer medir.
+
+**Consequência.** O recorte envelhece a partir de 14/08/2026, e o ano de 2026 é o que mais sofre: estava em
+11.096 acórdãos, contra 18.577 em 2025 e 21.654 em 2024, porque o ano está em curso. Qualquer afirmação
+sobre "jurisprudência recente" carrega essa data de corte até a decisão ser revista.
+
+Nada além do agendamento fica pendente: `./teiu atualizar` continua disponível para execução manual, e a
+primeira execução após a retomada recupera tudo que foi publicado no intervalo — é diff por registro
+([D-022](#d-022)), não janela de tempo. Os CSVs em `dados/` devem ser preservados: são eles que permitem
+reconstruir o banco do zero sem rebaixar 1,97 GB.
+
+**Revisão.** Quando a Fase 2 fechar a avaliação, ou antes disso se alguma decisão passar a depender de
+acórdão publicado depois de agosto de 2026.

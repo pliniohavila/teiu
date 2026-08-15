@@ -191,7 +191,10 @@ Cada fase termina em algo verificável. A ordem é de dependência, não de impo
 As caixas registram o andamento. A regra é uma só: **marcar é afirmar que existe verificação**, não que o
 código foi escrito — `- [x]` só depois que o comando roda, o teste passa ou a medição existe. Item em
 andamento fica `- [ ]` com o estado real entre parênteses, para que o documento nunca prometa mais do que
-foi conferido. A **Entrega** é a caixa que fecha a fase: só se marca quando todas as anteriores estiverem.
+foi conferido. Item tirado de escopo por decisão registrada fica `- [~]`, com link para a decisão — não é
+o mesmo que inacabado, e não deve envelhecer como se fosse. A **Entrega** é a caixa que fecha a fase: só se
+marca quando todas as anteriores estiverem marcadas ou suspensas, e quando o texto da própria entrega for
+verificável por si.
 
 ### Fase 0 — Fundação e medição
 
@@ -214,13 +217,13 @@ Detalhada em [plano-fase-1.md](plano-fase-1.md), com as medições que corrigira
 - [x] Segmentação nativa em `acordao_secoes`; chunking respeitando fronteiras de seção, com offsets.
 - [x] Prefixo determinístico.
 - [x] Derivação de `url_processo`.
-- [ ] Cron diário relendo o manifesto e reprocessando só o que mudou. *(`./teiu atualizar` implementado e
-  verificado — varredura completa encontrou os cinco arquivos idênticos, e a execução seguinte foi no-op em
-  4s sem baixar nada; D-023 e D-024 registradas. Falta só instalar a linha no `crontab`, que é a única coisa
-  fora do repositório.)*
-- [ ] **Entrega:** corpus 2022+ carregado, reprodutível do zero por um comando. *(102.303 acórdãos e
-  1.224.449 chunks carregados; `./teiu construir` repetido é no-op em 6s e `./teiu verificar` passa nas dez
-  invariantes. Fica destravada quando o `crontab` acima for instalado.)*
+- [~] Cron diário relendo o manifesto e reprocessando só o que mudou. *(`./teiu atualizar` implementado e
+  verificado — a varredura completa encontrou os cinco arquivos idênticos, e a execução seguinte foi no-op
+  em 4s sem baixar nada; D-023 e D-024 registradas. O **agendamento está suspenso por decisão**
+  ([D-026](DECISOES.md#d-026)): o corpus fica congelado em 14/08/2026 e o comando roda sob demanda.)*
+- [x] **Entrega:** corpus 2022+ carregado, reprodutível do zero por um comando. *(102.303 acórdãos e
+  1.224.449 chunks; `./teiu construir` repetido é no-op em 6s e `./teiu verificar` passa nas dez
+  invariantes.)*
 
 ### Fase 2 — Busca híbrida e API *(JUR02, JUR03, JUR04)*
 

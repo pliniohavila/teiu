@@ -45,7 +45,9 @@ Os demais comandos:
 | `./teiu verificar` | confere as invariantes do corpus; sai com código ≠ 0 se falhar |
 | `./teiu medir` | relatório de medição |
 
-Atualização diária, sem daemon nem orquestrador:
+A atualização automática está **suspensa por decisão** ([D-026](docs/DECISOES.md)): o corpus está congelado
+na publicação do TCU de 14/08/2026 e `./teiu atualizar` roda sob demanda. Para retomar o ciclo diário, sem
+daemon nem orquestrador:
 
 ```cron
 30 6 * * * cd /caminho/para/teiu && ./teiu atualizar >> relatorios/atualizacao.log 2>&1
