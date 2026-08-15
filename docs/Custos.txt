@@ -1,0 +1,74 @@
+Antes do custo: o produto ainda não existe
+A ressalva importa mais que os números. Hoje o Teiú é uma pipeline de dados — corpus carregado, chunkado e verificado. O que um usuário consumiria não foi construído: a API é Fase 2 (planejada, não iniciada) e a interface web é Fase 3 (nem planejada). Colocar "em produção" agora significaria expor um Postgres.
+
+Falta, em ordem de dependência: embedding do corpus e busca híbrida (Fase 2, ~8h de execução pelo plano-fase-2.md §14), endpoints REST, e a interface. Fases 4–6 são incrementos sobre isso.
+
+E dois bloqueios que não são técnicos, ambos já registrados nos seus próprios documentos:
+
+Bloqueio	Trava	Situação
+Licença dos dados abertos do TCU	Fase 6, e discutivelmente qualquer republicação pública do inteiro teor	Não esclarecida
+Postura sobre LGPD	Fase 3 — busca full-text pública sobre campos com nomes de pessoas	Não decidida
+Nenhum dos dois custa dinheiro, mas ambos custam tempo e um deles pode mudar o desenho do produto. Resolveria antes de contratar infraestrutura.
+
+A descoberta que barateia tudo: produção não precisa de GPU
+Este é o ponto que muda a ordem de grandeza do custo, e vem de duas medições da Fase 2:
+
+Embeddar o corpus leva 1h19 na RTX 3050 (§2.8) — é trabalho único e offline. Roda na sua máquina, e o resultado vai para produção como dump do Postgres.
+Embeddar uma consulta leva 20 ms em CPU (§2.7) com o multilingual-e5-small.
+Ou seja: o servidor de produção nunca vê uma GPU. É um VPS comum rodando Postgres, FastAPI e um modelo de 118 M de parâmetros em CPU. Isso tira uma ordem de grandeza do custo — instâncias com GPU custam US$ 200–500/mês.
+
+Dimensionamento
+Recurso	Necessário	Origem
+Disco (banco)	~9,3 GB (384 dim) ou ~11,2 GB (768)	§14 medido/projetado
+Disco (CSVs, para reconstruir)	1,97 GB	medido
+RAM	8 GB confortável, 4 GB apertado	índice HNSW ~1,4 GB + modelo ~1,35 GB + shared_buffers
+GPU	nenhuma	§2.7
+CPU	2–4 vCPU	o gargalo é o Postgres, não o modelo
+O índice HNSW quer caber em cache para a busca ser rápida — é o que puxa a RAM para 8 GB, não o modelo.
+
+Opções de hospedagem
+Opção	Custo	Observação
+VPS único (recomendado) — Hetzner CX42, 8 vCPU / 16 GB / 160 GB	€16,40/mês	Tudo numa caixa. Folga confortável. Atenção: a Hetzner subiu preços em 15/06/2026 — as linhas CPX/CCX de vCPU dedicado subiram 2–3×; a linha CX (compartilhada) só 30–38%, e é a que serve aqui
+VPS menor — CX22 ou equivalente, 4 GB	~US$ 5/mês	Cabe apertado com 384 dimensões; sem folga para comparar dois modelos
+Oracle Cloud Always Free (ARM, 24 GB)	US$ 0	Rodaria tudo. Disponibilidade de capacidade ARM é notoriamente irregular — verificar antes de contar com ela
+Postgres gerenciado — Supabase Pro	US$ 25/mês + uso	pgvector bem suportado. Não elimina o servidor de aplicação, então soma, não substitui
+Postgres gerenciado — Neon	US$ 0,106/CU-h + US$ 0,35/GB-mês	~10 GB de vetores = US$ 3,50/mês só de storage, mais compute. Scale-to-zero é ruim para HNSW: cada acordar recarrega o índice
+Provedor brasileiro (Magalu Cloud, Locaweb)	não verificado	Vale considerar por dois motivos: latência (Europa→Brasil adiciona ~200 ms) e jurisdição dos dados sob LGPD
+Backup é quase de graça neste projeto, e vale registrar: o banco inteiro é reconstruível a partir dos CSVs em dados/ por um comando (./teiu construir). Basta preservar 1,97 GB de CSVs, não snapshots de 10 GB.
+
+Some domínio (~US$ 15/ano) e TLS via Let's Encrypt (grátis).
+
+Piso realista: ~€17/mês (~US$ 20) para o produto das Fases 2 e 3 inteiro.
+
+O único custo por uso: LLM nas Fases 4 e 5
+Aqui está a diferença entre "custa €17/mês" e "custa o que o uso mandar". Preços atuais por milhão de tokens:
+
+Modelo	Entrada	Saída
+Claude Opus 5	US$ 5,00	US$ 25,00
+Claude Sonnet 5	US$ 3,00 (intro US$ 2,00 até 31/08/2026)	US$ 15,00 (intro US$ 10,00)
+Claude Haiku 4.5	US$ 1,00	US$ 5,00
+Fase 5 (JUR15) — por consulta. Supondo top-20 chunks recuperados (mediana de 1.593 caracteres a 3,81 char/token, medido em §2.5) ≈ 8.400 tokens de contexto, ~10.400 de entrada com instruções, ~1.500 de saída:
+
+Modelo	Por consulta	1.000 consultas/mês
+Opus 5	~US$ 0,09	~US$ 90
+Sonnet 5	~US$ 0,054	~US$ 54
+Haiku 4.5	~US$ 0,018	~US$ 18
+A hospedagem some diante disto assim que houver uso real. Cache de prompt ajuda pouco aqui — a leitura cacheada custa ~0,1×, mas os chunks recuperados mudam a cada consulta; só as instruções fixas cacheiam.
+
+Fase 4 (linhas de entendimento) — custo único. Depende radicalmente do recorte:
+
+Semente pela Jurisprudência Selecionada (2.423 teses no recorte, §2.1): menos de US$ 5. É por onde começar.
+Corpus inteiro de deliberações (28.939 documentos com fundamentação, ~14 mil tokens cada ≈ 411 milhões de tokens): ~US$ 800 com Sonnet 5, ~US$ 400 usando a Batch API (50% de desconto, resultado em até 24h — perfeito para trabalho de ingestão). Com Haiku 4.5, ~US$ 264 em batch.
+A ordem de grandeza bate com o que a D-002 já tinha estimado para Contextual Retrieval (~US$ 450), o que me dá alguma confiança na conta.
+
+Resumo
+Custo
+Fases 2–3 em produção (busca + web)	~US$ 20/mês — VPS único, sem GPU
+Fase 4, começando pela semente	< US$ 5, uma vez
+Fase 4, corpus inteiro	~US$ 400, uma vez, via Batch API
+Fase 5, por consulta	US$ 0,02–0,09 conforme o modelo
+Uma pendência operacional que produção obriga a resolver: o corpus está congelado em 14/08/2026 por D-026 — a atualização diária não foi agendada. Isso é aceitável para desenvolvimento e inaceitável para um produto de jurisprudência. Reativar é uma linha de crontab, e o mecanismo já está verificado (4 segundos, zero bytes quando não há mudança).
+
+Quer que eu detalhe alguma das opções — por exemplo, comparar provedor brasileiro contra Hetzner considerando LGPD e latência, ou dimensionar o custo da Fase 5 contra um volume de consultas que você tenha em mente?
+
+Sources: Hetzner Cloud Pricing 2026 · Hetzner price increases 2026 · Hetzner CCX/CPX price increases · Managed PostgreSQL Comparison 2026 · Neon Pricing · PostgreSQL Hosting Options 2026
