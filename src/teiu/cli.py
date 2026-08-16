@@ -8,6 +8,7 @@
   python -m teiu atualizar              # o que o cron chama
   python -m teiu verificar
   python -m teiu medir
+  python -m teiu avaliacao carregar     # gabarito da Fase 2
 """
 
 from __future__ import annotations
@@ -16,8 +17,8 @@ import argparse
 import sys
 from datetime import date, datetime
 
-from . import (atualizacao, chunking, config, db, download, indexacao, ingestao,
-               manifesto, medicao, verificacao)
+from . import (atualizacao, avaliacao, chunking, config, db, download,
+               indexacao, ingestao, manifesto, medicao, verificacao)
 
 
 # ---------------------------------------------------------------- utilidades
@@ -42,12 +43,15 @@ def _versao_de(args) -> str:
     return getattr(args, "versao", None) or chunking.versao(args.alvo, args.sobrepor)
 
 
-def _carregar(conn, arquivo, forcar_download: bool) -> ingestao.Estatisticas | None:
+def _carregar(conn, arquivo, forcar_download: bool, carregador=None):
     """Baixa e carrega um arquivo. Devolve None se o conteúdo não mudou.
 
     O curto-circuito por sha256 do arquivo inteiro é o que faz a segunda execução
-    seguida não abrir sequer o CSV.
+    seguida não abrir sequer o CSV. `carregador` troca o parser: os acórdãos têm
+    33 colunas, a Jurisprudência Selecionada tem 21, e o resto do caminho —
+    download com cache, ETag, hash, registro em `ingestao_arquivos` — é o mesmo.
     """
+    carregador = carregador or ingestao.carregar_arquivo
     caminho, cabecalhos = download.baixar(arquivo, forcar=forcar_download)
     if cabecalhos:
         # Vem do GET que acabou de escrever o arquivo: descreve exatamente os
@@ -67,7 +71,7 @@ def _carregar(conn, arquivo, forcar_download: bool) -> ingestao.Estatisticas | N
 
     inicio = datetime.now()
     try:
-        est = ingestao.carregar_arquivo(conn, arquivo, caminho, hash_arquivo)
+        est = carregador(conn, arquivo, caminho, hash_arquivo)
     except Exception as exc:
         conn.rollback()
         with conn.cursor() as cur:
@@ -295,6 +299,50 @@ def cmd_medir(args) -> int:
     return 0
 
 
+def cmd_avaliacao_carregar(args) -> int:
+    """Baixa e carrega o gabarito da Fase 2 (P-9), e o casa com o corpus."""
+    _, arquivos = manifesto.baixar_manifesto()
+    arquivo = avaliacao.arquivo_do_manifesto(arquivos)
+    if arquivo is None:
+        print(f"erro: base {avaliacao.BASE!r} não está no manifesto", file=sys.stderr)
+        return 1
+
+    print(f"Jurisprudência Selecionada ({arquivo.tamanho_texto})")
+    with db.conectar() as conn:
+        _registrar_manifesto(conn, [arquivo])
+        with atualizacao.trava_exclusiva(conn):
+            # O curto-circuito de `_carregar` confia no sha256 gravado em
+            # `ingestao_arquivos`. Se a tabela de teses estiver vazia — uma
+            # migração recriou o esquema, alguém truncou —, esse registro
+            # sozinho faria o comando pular a carga que falta: o arquivo só
+            # está 'concluido' enquanto o conteúdo dele estiver no banco.
+            if avaliacao.teses_do_arquivo(conn, arquivo.url) == 0:
+                with conn.cursor() as cur:
+                    cur.execute(
+                        "UPDATE ingestao_arquivos SET status = 'pendente'"
+                        " WHERE arquivo_url = %s AND status = 'concluido'",
+                        (arquivo.url,),
+                    )
+                conn.commit()
+
+            est = _carregar(
+                conn, arquivo, forcar_download=args.forcar_download,
+                carregador=avaliacao.carregar_arquivo,
+            )
+            # O casamento roda mesmo quando o CSV não mudou: quem pode ter mudado
+            # do outro lado é o corpus, e uma tese sem par hoje pode ter par
+            # depois que o acórdão citado entrar.
+            mudadas = avaliacao.casar_com_corpus(conn)
+            print(f"  casamento com o corpus: {mudadas:,} teses (re)vinculadas")
+
+        texto = avaliacao.relatorio(
+            conn, est, arquivo.url, download.caminho_local(arquivo), args.ano_inicial
+        )
+    print(texto)
+    _salvar_relatorio(texto, "fase2-avaliacao-carga")
+    return 0
+
+
 # --------------------------------------------------------------------- parser
 
 def _opcoes_de_chunking(p) -> None:
@@ -350,6 +398,14 @@ def main(argv: list[str] | None = None) -> int:
     p = sub.add_parser("medir", help="relatório de medição sobre o que está no banco")
     _opcoes_de_chunking(p)
     p.set_defaults(func=cmd_medir)
+
+    p = sub.add_parser("avaliacao", help="o conjunto de avaliação da Fase 2")
+    sub_aval = p.add_subparsers(dest="subcomando", required=True)
+    q = sub_aval.add_parser("carregar",
+                            help="baixa a Jurisprudência Selecionada e casa com o corpus")
+    q.add_argument("--ano-inicial", type=int, default=None)
+    q.add_argument("--forcar-download", action="store_true")
+    q.set_defaults(func=cmd_avaliacao_carregar)
 
     args = parser.parse_args(argv)
     return args.func(args)

@@ -360,13 +360,16 @@ continuam de pé exatamente como estavam.
 
 ## 3. Decisões propostas
 
-A registrar em [DECISOES.md](DECISOES.md) conforme forem implementadas. Numeração seguindo D-027.
+A registrar em [DECISOES.md](DECISOES.md) conforme forem implementadas — **o número `D-NNN` é atribuído
+na hora do registro, não reservado aqui.** A primeira redação deste plano pré-alocava D-028 a D-038 na
+ordem P-1…P-11, o que não sobrevive a §15: a fase executa P-9 primeiro (etapa 1) e P-1 por último
+(etapa 8), e o arquivo de decisões é cronológico crescente. P-9 virou [D-028](DECISOES.md).
 
 > **P-11 foi escrita depois das outras dez, e é a que reordena a fase — vale lê-la primeiro.** P-1, P-3 e
 > P-4 já estão reescritas à luz dela; o texto que elas tinham quando o embedding custava 36,5 horas não
 > sobreviveu, e não havia por que preservá-lo: este plano ainda não tinha sido executado nem versionado.
 
-### P-1 (→ D-028) — A dimensão do vetor é decidida por qualidade, não por custo; `halfvec` de qualquer forma
+### P-1 — A dimensão do vetor é decidida por qualidade, não por custo; `halfvec` de qualquer forma
 
 *Reescrita depois de §2.8.* Enquanto o embedding rodava em CPU, esta decisão era econômica: 384 dimensões
 custavam 36,5 h e 768 custavam 104,7 h, e não havia o que discutir. Com a GPU, são **1 h 21 min e 3 h
@@ -392,7 +395,7 @@ Candidatos a medir, agora que o custo parou de excluir os maiores: `multilingual
 pretendemos rodar 384 e 768 de verdade, e não hipoteticamente, a migração já nasce com as **duas** tabelas
 — `chunk_embeddings_384` e `chunk_embeddings_768` —, em vez de descobrir isso no meio da comparação.
 
-### P-2 (→ D-029) — Prefixo de tarefa é responsabilidade do serviço de embedding
+### P-2 — Prefixo de tarefa é responsabilidade do serviço de embedding
 
 A família E5 exige `query: ` nas consultas e `passage: ` nos documentos. Errar isso não quebra nada — só
 degrada a recuperação em silêncio, que é o pior modo de falha possível num sistema cuja premissa é
@@ -411,7 +414,7 @@ class Embeddador(Protocol):
 A assimetria fica dentro da implementação, onde ela é do modelo, e não espalhada pelos chamadores. Um
 `EmbeddadorFalso` determinístico (hash → vetor) permite testar busca e fusão sem carregar 470 MB de pesos.
 
-### P-3 (→ D-030) — A perna vetorial cobre o corpus inteiro, menos o `QUORUM`
+### P-3 — A perna vetorial cobre o corpus inteiro, menos o `QUORUM`
 
 *Reescrita depois de §2.8.* A versão anterior desta decisão deixava o `RELATORIO` de fora — 62,9% dos
 chunks — porque embeddá-lo custava 22,9 horas contra 20% das sondas de ouro de §2.2. Na GPU custa **51
@@ -433,7 +436,7 @@ ser um risco assumido e passa a ser apenas uma característica do gabarito. A co
 contratada no processo X" — que quer o `RELATORIO` e que D-011 não mede — passa a ser atendida pelas duas
 pernas.
 
-### P-4 (→ D-031) — A iteração acontece no corpus inteiro; sem pool
+### P-4 — A iteração acontece no corpus inteiro; sem pool
 
 *Reescrita depois de §2.8, e é a decisão que mais mudou.* A versão anterior criava um "pool" — um recorte
 de ~100 mil chunks — porque uma volta completa custava 36,5 horas e seis comparações custariam nove dias.
@@ -459,7 +462,7 @@ O que resta do raciocínio do pool, e continua valendo: **a varredura de pesos e
 re-embeddar nada**. Ela roda sobre as listas já recuperadas, em segundos, e é por isso que §8 insiste em
 manter a fusão como função pura. A tabela `avaliacao_pool` da migração de §4 fica de fora.
 
-### P-5 (→ D-032) — Perna lexical por seleção de termos raros, com `lexema_df` materializada
+### P-5 — Perna lexical por seleção de termos raros, com `lexema_df` materializada
 
 Resposta a §2.3. A consulta deixa de ser "todos os lexemas em `OR`" e passa a ser:
 
@@ -486,7 +489,7 @@ linha a linha. O custo é trocar a imagem `pgvector/pgvector:pg16` por uma que t
 continua sendo Postgres único, e a premissa 4 do plano de desenvolvimento sobrevive. Fica registrado como
 plano B com gatilho numérico, não como ideia solta.
 
-### P-6 (→ D-033) — Fusão RRF sobre chunks; agrupamento por acórdão só na apresentação
+### P-6 — Fusão RRF sobre chunks; agrupamento por acórdão só na apresentação
 
 ```
 rrf(c) = Σ_perna  peso_perna / (k + posicao_perna(c)),   k = 60
@@ -503,7 +506,7 @@ Pesos e `k` começam em 1,0/1,0 e 60, e são varridos sobre as listas já recupe
 use *posições* é o que o torna adequado aqui: `ts_rank_cd` e distância de cosseno não são comparáveis em
 escala, e nenhuma normalização entre eles seria defensável.
 
-### P-7 (→ D-034) — Filtro dentro de cada perna, nunca sobre o resultado fundido
+### P-7 — Filtro dentro de cada perna, nunca sobre o resultado fundido
 
 Filtrar depois da fusão é o erro clássico: pedir "Plenário, 2026" e receber vazio porque os 200
 recuperados eram todos de outro colegiado. Os filtros de JUR03 e JUR04 entram **dentro** de cada perna:
@@ -520,7 +523,7 @@ os dois índices e varrer os chunks daquele conjunto de acórdãos — decisão 
 join de vez, ao custo de ~15 MB e de reescrever a tabela. **Não se faz por antecipação**: mede-se primeiro,
 e só entra se a medição pedir. É a mesma disciplina de [D-016](DECISOES.md), aplicada com a ordem certa.
 
-### P-8 (→ D-035) — O gold tem dois níveis: acórdão e trecho
+### P-8 — O gold tem dois níveis: acórdão e trecho
 
 De §2.2. Duas métricas, porque medem coisas diferentes:
 
@@ -537,7 +540,7 @@ A localização do gold é uma função pura sobre o texto da seção (sondas �
 roda uma vez por tese; o resultado é gravado. As ~0,7% de teses sem nenhuma sonda casando entram no
 relatório como não-localizadas, e não são silenciosamente descartadas da conta.
 
-### P-9 (→ D-036) — A Jurisprudência Selecionada entra no banco, com data de download
+### P-9 — A Jurisprudência Selecionada entra no banco, com data de download
 
 Tabela `jurisprudencia_selecionada`, carregada pelo mesmo caminho de manifesto/download/hash da Fase 1 —
 ela já está listada no manifesto (base "Jurisprudência Selecionada", 111,58 MB, arquivo único sem partição
@@ -550,7 +553,7 @@ base de teses não tenha mudado no meio. A data de download e o sha256 ficam gra
 cabeçalho de todo relatório de avaliação. É também a semente de JUR05/JUR08 na Fase 4, que assim já
 encontra a tabela pronta.
 
-### P-10 (→ D-037) — A API pagina dentro de um conjunto recuperado, e diz isso
+### P-10 — A API pagina dentro de um conjunto recuperado, e diz isso
 
 A busca híbrida recupera *N* candidatos (default 200) e os funde; a paginação acontece **dentro** desse
 conjunto. Pedir a página 40 não varre o corpus de novo — devolve o fim da lista e um campo
@@ -560,7 +563,7 @@ conjunto. Pedir a página 40 não varre o corpus de novo — devolve o fim da li
 cada perna trouxe. Paginação profunda por *keyset* seria uma promessa que o método não pode cumprir. Um
 limite explícito e visível é preferível a uma paginação que degrada em silêncio depois da terceira página.
 
-### P-11 (→ D-038) — O embedding roda na GPU, em meia precisão, com a CPU como caminho de reserva
+### P-11 — O embedding roda na GPU, em meia precisão, com a CPU como caminho de reserva
 
 De §2.8. É a decisão que reordena a fase, e por isso vale enunciar as três partes separadamente.
 
@@ -581,8 +584,8 @@ de destino, se um dia houver uma, pode não ter GPU nenhuma sem que isso invalid
 
 *Consequência que não se deve esquecer.* [D-003](DECISOES.md) diz "modelo aberto rodando local, **em
 CPU**", e essa frase passa a estar errada. A decisão de fundo — modelo aberto, local, sem chamada de rede
-no caminho da busca — continua inteira; o que muda é qual peça da máquina faz a conta. D-038 registra isso
-explicitamente em vez de deixar D-003 envelhecer sozinha.
+no caminho da busca — continua inteira; o que muda é qual peça da máquina faz a conta. A decisão que
+registrar P-11 corrige isso explicitamente, em vez de deixar D-003 envelhecer sozinha.
 
 *O que a GPU não resolve, e convém repetir:* a busca lexical é trabalho de Postgres (§2.3/§2.4), a
 construção do índice HNSW também, e a truncagem a 512 tokens (§2.5) é limite do modelo. Nenhum dos três

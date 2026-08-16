@@ -456,3 +456,55 @@ recente rápido — já vem do número mais alto ser o mais novo.
 É o preço de não reescrever entrada antiga, que é a regra que dá valor ao arquivo. `STATUS.md` encolheu de
 150 para 85 linhas: as tabelas de medição da Fase 1 saíram de lá e ficaram só em `plano-fase-1.md`, sem
 perda de informação.
+
+---
+
+## D-028 — 2026-08-16 20:25 — Jurisprudência Selecionada no banco, com procedência · vigente
+
+Implementa **P-9** de [plano-fase-2.md](plano-fase-2.md) (etapa 1 da Fase 2). O plano previa que esta
+entrada fosse D-036: a pré-alocação de D-028 a D-038 na ordem P-1…P-11 não sobrevive à ordem de execução
+de §15, que roda P-9 primeiro e P-1 por último. O número passa a ser atribuído no registro, e o preâmbulo
+de §3 do plano foi corrigido para dizer isso.
+
+**Contexto.** [D-011](#d-011) elegeu a base *Jurisprudência Selecionada* do TCU como conjunto de avaliação
+de recuperação. Faltava decidir se ela seria lida do CSV a cada avaliação ou carregada no banco, e com que
+esquema — o CSV tem 21 colunas, contra as 33 do acórdão, e 111,58 MB dominados pelo `EXCERTO`.
+
+**Decisão.** Tabela `jurisprudencia_selecionada`, carregada por `./teiu avaliacao carregar` pelo mesmo
+caminho de manifesto → download com cache → sha256 → registro em `ingestao_arquivos` da Fase 1, com o diff
+por registro de [D-022](#d-022). O casamento com o corpus é a tripla `(num_acordao, ano_acordao,
+colegiado)`, gravada em `acordao_id`. Migração [`004_busca.sql`](../migrations/004_busca.sql).
+
+**Por quê.** O gabarito precisa ser tão congelado quanto o corpus de [D-026](#d-026): comparar a rodada de
+terça com a de quinta exige que ele não tenha mudado no meio, e é o sha256 mais a data de download —
+gravados, e obrigatórios no cabeçalho de todo relatório de avaliação (§11) — que sustentam essa
+afirmação. O diff por registro não é economia de tempo aqui, é preservação do gold de trecho: a tabela
+`avaliacao_gold` cascateia da tese, e recarregar as 17.754 porque uma foi reescrita jogaria fora a
+localização de todas as outras.
+
+**Três desvios do esquema proposto em §4 do plano**, todos por contato com o dado ou com o esquema da
+Fase 1:
+
+1. **`paradigmatico` é `text`, não `boolean`.** O campo do TCU não é uma marca: vem vazio na maioria e
+   traz uma categoria quando preenchido — no recorte 2022+, `CONSULTA` (114), `ENTENDIMENTO` (32),
+   `OUTROS` (6), `SUMULA` (5), `INCIDENTE` (1). Um booleano perderia qual dos cinco, e "é paradigmática"
+   continua exprimível por `paradigmatico IS NOT NULL`. Os 158 de §2.1 são a soma dessas categorias.
+2. **A tabela ganhou `arquivo_origem`, com a mesma chave estrangeira que `acordaos` tem.** A reconciliação
+   apaga o que sumiu do CSV; sem escopo por arquivo, o alcance dela seria a tabela inteira, e um arquivo
+   truncado levaria o gabarito junto. Também é o que permite testar a carga contra o banco de
+   desenvolvimento sem tocar nas 17.754 teses reais.
+3. **O curto-circuito por sha256 exige que o conteúdo esteja no banco.** O registro `concluido` em
+   `ingestao_arquivos` sozinho fazia o comando pular uma carga necessária quando a tabela tinha sido
+   recriada por migração — medido, e não hipotético. O arquivo só continua `concluido` enquanto houver
+   tese dele na tabela.
+
+**Consequência.** Os números de §2.1 estão confirmados na varredura completa, não mais por sondagem:
+**17.754 teses no banco, 2.423 no recorte 2022+, 2.169 acórdãos distintos, 100% casados** — zero teses sem
+par, zero descartes por texto vazio, zero registros malformados. O viés continua onde estava: o Plenário
+tem 49,9% das teses do recorte e 13,1% dos acórdãos, e §11 obriga a repetir isso em todo relatório. A
+data de download cai para o `mtime` do arquivo em cache quando o download foi servido do disco, dizendo no
+relatório que a origem é essa — a Fase 1 só grava cabeçalhos do GET que escreveu os bytes ([D-005](#d-005)).
+
+Confirmado de passagem, e é notícia ruim para a Fase 5: **nenhuma das 2.423 teses do recorte tem
+`NUMSUMULA`** (230 no arquivo inteiro, todas anteriores a 2022). Cinco delas trazem `PARADIGMATICO =
+'SUMULA'`, o que é pista, não vínculo. A âncora de `consolidado` terá de vir do arquivo de súmulas.

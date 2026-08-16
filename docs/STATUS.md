@@ -4,10 +4,39 @@
 > Detalhe de fase concluída vive no plano da fase, não aqui.
 > Histórico de levas anteriores a "Onde parou": `git log`, [DECISOES.md](DECISOES.md).
 
-**Última atualização:** 2026-08-15 14:57
-**Commit:** 7d1a836 — Fase 2: plano com oito medições, e glossário do projeto
+**Última atualização:** 2026-08-16 20:30
+**Commit:** 73d18e0 — docs: STATUS aponta para os commits desta leva
 
 ## Onde parou
+
+**Etapa 1 da Fase 2 concluída** — a primeira leva de código desde `c6425cd`. Migração
+[`004_busca.sql`](../migrations/004_busca.sql), módulo `src/teiu/avaliacao.py` e o comando
+`./teiu avaliacao carregar`, que baixa a Jurisprudência Selecionada pelo caminho versionado, carrega e casa
+com o corpus. A decisão está em [D-028](DECISOES.md) (o plano previa D-036; ver lá o porquê da mudança de
+número).
+
+Os números de [§2.1](plano-fase-2.md) saíram da sondagem e viraram varredura completa, e **bateram todos**:
+
+| | |
+|---|---:|
+| Teses no banco (1992–2026) | **17.754** |
+| No recorte 2022+ | **2.423** |
+| Casadas com o corpus | **2.423 — 100%**, zero sem par |
+| Acórdãos distintos citados | **2.169** |
+| Descartes (texto vazio, chave ausente, aridade) | **0** |
+| Tempo de carga | 11 s, mais 25 s de download |
+
+Três desvios do esquema de §4 do plano, todos por contato com o dado, detalhados em
+[D-028](DECISOES.md): `paradigmatico` é `text` e não `boolean` (o campo do TCU é categoria — `CONSULTA`,
+`ENTENDIMENTO`, `OUTROS`, `SUMULA`, `INCIDENTE` —, e os 158 de §2.1 são a soma delas); a tabela ganhou
+`arquivo_origem` com chave estrangeira, para que a reconciliação não tenha a tabela inteira como alcance;
+e o curto-circuito por sha256 passou a exigir que o conteúdo esteja no banco, porque o registro
+`concluido` sozinho pulava carga necessária depois de o esquema ser recriado.
+
+Testes: **46 passando** (39 da Fase 1 mais 7 novos), e `./teiu verificar` continua verde na varredura
+completa. O corpus não foi tocado.
+
+## Onde parou (leva anterior, 2026-08-15 14:57)
 
 **Fase 2 planejada**, em [plano-fase-2.md](plano-fase-2.md), e um [glossário](glossario.md) novo para os
 termos do projeto em linguagem comum. Esta leva não mexeu em código: mediu antes de planejar, e as
@@ -82,12 +111,17 @@ plano de desenvolvimento ganhou caixas de progresso por fase.
 
 ## Próxima tarefa
 
-- **Executar a Fase 2** pela ordem de [plano-fase-2.md §15](plano-fase-2.md): o que se mede sem embedding
-  vem antes, não mais por custo, e sim porque a etapa 4 é a régua contra a qual tudo depois é julgado.
-- Etapas 1 a 4 — migração `004_busca.sql`, carga da Jurisprudência Selecionada, localização do gold de
-  trecho, `lexema_df` e a perna lexical com seleção por raridade — **não dependem de nenhuma decisão em
-  aberto**. Terminam no recall@20 lexical puro sobre as 2.423 teses.
-- Depois, embedding e índice no corpus inteiro (~1 h 50 min), fusão, e as voltas de comparação de 3 horas
+- ~~Etapa 1 — migração `004_busca.sql` e carga da Jurisprudência Selecionada~~ — concluída em 2026-08-16.
+- **Etapa 2 — localização do gold de trecho** (P-8 de [plano-fase-2.md](plano-fase-2.md)): quatro sondas
+  literais de 80 caracteres por `EXCERTO`, a 20/40/60/80% do texto limpo, casadas contra
+  `acordao_secoes.texto`; offsets gravados em `avaliacao_gold`, que a migração 004 já criou. É função pura
+  sobre texto, testável sem banco. Termina no **% de teses com gold localizado em varredura completa** — a
+  sondagem de §2.2 viu 99,3% em 300 teses, e as não-localizadas entram no relatório, nunca são
+  descartadas em silêncio.
+- Depois, etapa 3 (`lexema_df` e seleção por raridade) e a **etapa 4, que é a régua da fase**: recall@20
+  lexical puro sobre as 2.423 teses, para confirmar ou corrigir os 57% ± 6 de §2.4. Nenhuma delas depende
+  de decisão em aberto.
+- Só então embedding e índice no corpus inteiro (~1 h 50 min), fusão, e as voltas de comparação de 3 horas
   que fecham a dimensão do vetor, o alvo de chunk e o prefixo.
 
 ## Pendências abertas
@@ -106,10 +140,16 @@ plano de desenvolvimento ganhou caixas de progresso por fase.
   reportar. Tratada em [plano-fase-2.md §2.5](plano-fase-2.md) e no risco correspondente; é o que põe o
   alvo de chunk de [D-019](DECISOES.md) de volta em discussão.
 - **A Fase 5 contava com a súmula como âncora de `consolidado`, e nenhuma das 2.423 teses do recorte traz
-  `NUMSUMULA`.** O vínculo terá de vir do arquivo de súmulas — 800 KB, no mesmo manifesto, ainda não
-  baixado.
-- O CSV da Jurisprudência Selecionada (112 MB) foi baixado só para medir, fora de `dados/`. A etapa 1 da
-  Fase 2 o baixa de novo pelo caminho versionado; leva 25 segundos.
+  `NUMSUMULA`** — confirmado na carga de 16/08 sobre o arquivo inteiro: as 230 teses com súmula são todas
+  anteriores a 2022. Cinco do recorte trazem `PARADIGMATICO = 'SUMULA'`, o que é pista e não vínculo. O
+  elo terá de vir do arquivo de súmulas — 800 KB, no mesmo manifesto, ainda não baixado.
+- ~~O CSV da Jurisprudência Selecionada (112 MB) foi baixado só para medir, fora de `dados/`~~ — resolvido
+  em 2026-08-16: `./teiu avaliacao carregar` o baixa pelo caminho versionado, e ele está em `dados/`
+  (agora 2,09 GB no total, e igualmente preservável).
+- **A numeração D-028…D-038 que o plano da Fase 2 pré-alocou para P-1…P-11 não vale.** A ordem de execução
+  de §15 não é a ordem das propostas — P-9 foi a primeira a ser implementada e virou D-028. O preâmbulo de
+  §3 do plano foi corrigido e as setas `(→ D-0NN)` saíram dos títulos; o número passa a ser atribuído no
+  registro.
 - **O WSL2 está limitado a 7,6 GB de RAM porque não há `.wslconfig`** — a máquina Windows tem 15,8 GB, e o
   padrão do WSL é reservar metade. **Não é para mexer agora**: com 5,5 GB disponíveis, a alavanca mais
   direta é subir `shared_buffers` de 128 MB para 1 GB, que não exige tocar no WSL. O `.wslconfig` fica
