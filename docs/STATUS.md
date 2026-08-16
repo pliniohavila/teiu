@@ -5,7 +5,7 @@
 > Histórico de levas anteriores a "Onde parou": `git log`, [DECISOES.md](DECISOES.md).
 
 **Última atualização:** 2026-08-16 20:30
-**Commit:** 73d18e0 — docs: STATUS aponta para os commits desta leva
+**Commit:** b9b81a3 — Fase 2 etapa 1: gabarito da Jurisprudência Selecionada no banco
 
 ## Onde parou
 
