@@ -1031,8 +1031,8 @@ Dez etapas. A ordem continua sendo **o que se mede sem embedding vem antes** —
 
 | # | Etapa | Verificável ao fim |
 |---|---|---|
-| 1 | Migração 004 + carga da Jurisprudência Selecionada | 17.754 teses no banco, 2.423 no recorte, 2.169 casadas |
-| 2 | Localização do gold de trecho (P-8) | % de teses com gold localizado, em varredura completa |
+| 1 | ✅ Migração 004 + carga da Jurisprudência Selecionada | 17.754 teses no banco, 2.423 no recorte, 2.169 casadas — **§18** |
+| 2 | ✅ Localização do gold de trecho (P-8) | % de teses com gold localizado, em varredura completa — **99,88%, §18** |
 | 3 | `lexema_df` + seleção por raridade e teto (P-5) | **o efeito do teto sobre o recall** — a latência já está medida em §2.4 (0,28 s de mediana, 0,45 s de pior caso) |
 | 4 | `./teiu avaliar --so-lexical` nas 2.423 teses | **recall@20 lexical puro — confirma ou corrige os 57% ± 6 de §2.4. É a régua da fase** |
 | 5 | Serviço de embedding (P-2, P-11) + teste `fp16`×`fp32` | 251 chunks/s medidos na máquina; cosseno > 0,999 |
@@ -1098,3 +1098,69 @@ medição em vez de argumento. Vale gastar essas voltas.
 E uma que não é decisão, é aviso: **a Fase 5 contava com a súmula como âncora de `consolidado`, e nenhuma
 das 2.423 teses do recorte traz `NUMSUMULA`** (§2.1). O vínculo terá de vir do arquivo de súmulas, que é
 outro download — 800 KB, listado no mesmo manifesto. Barato, mas não estava previsto.
+
+---
+
+## 18. Resultados por etapa
+
+*O que cada etapa de §15 mediu de fato, acrescentado conforme ela é executada. O "porquê" de cada decisão
+fica em [DECISOES.md](DECISOES.md); aqui ficam os números.*
+
+### Etapa 1 — Migração 004 e carga da Jurisprudência Selecionada ✅ *16/08/2026*
+
+Os números de §2.1 saíram da sondagem e viraram varredura completa, e **bateram todos**: 17.754 teses no
+banco, 2.423 no recorte 2022+, 2.169 acórdãos distintos, **100% casados**, zero descartes. Três desvios do
+esquema de §4, todos por contato com o dado, em [D-028](DECISOES.md#d-028). Carga em 11 s, mais 25 s de
+download.
+
+### Etapa 2 — Localização do gold de trecho (P-8) ✅ *16/08/2026*
+
+Decisão em [D-029](DECISOES.md#d-029). Varredura completa das 2.423 teses em **3,7 segundos**:
+
+| | |
+|---|---:|
+| Teses com gold localizado | **2.420 de 2.423 — 99,88%** |
+| Faixas de ouro | **9.835** (média de 4,06 por tese localizada) |
+| Sondas extraídas · casadas | 9.692 · 8.231 (84,9%) |
+| Sondas ambíguas (casam em mais de um ponto) | **1.191 — 14,5% das casadas** |
+| Não-localizadas | **3** (0,12%), todas diagnosticadas |
+
+**O que a sondagem de §2.2 não tinha visto, e mudou o desenho.** Ela media se o excerto casava; não media
+se casava em **um** lugar. Casa em mais de um em 14,5% dos casos, e **90% disso é o mesmo trecho aparecendo
+no `RELATORIO` e no `VOTO`** — o voto do relator transcreve a instrução, e as duas cópias são literais.
+Daí a regra de gravar toda ocorrência ([D-029](DECISOES.md#d-029)): descartar as ambíguas custaria 2,3% das
+teses e não compraria precisão nenhuma.
+
+**O viés de §2.2, agora na varredura completa** — é esta tabela que §11 manda repetir em todo relatório de
+avaliação:
+
+| Seção | Faixas de ouro | | Chunks do corpus | |
+|---|---:|---:|---:|---:|
+| **VOTO** | 7.521 | **76,5%** | 219.786 | 17,9% |
+| RELATORIO | 1.929 | 19,6% | 769.840 | **62,9%** |
+| ACORDAO | 173 | 1,8% | 169.458 | 13,8% |
+| VOTOMINISTROREVISOR · DECLARACAOVOTO · SUMARIO · VOTOCOMPLEMENTAR | 212 | 2,1% | 36.614 | 3,0% |
+| **QUORUM** | **0** | **0,0%** | 28.751 | 2,3% |
+
+A linha do `QUORUM` é a primeira medição a favor de **P-3**: zero faixas de ouro em 28.751 chunks. Deixá-lo
+fora da perna vetorial deixou de ser argumento e virou número.
+
+**As três não-localizadas têm causa nomeada, e não é o corpus.** O relatório diagnostica cada uma pelo
+maior prefixo e maior sufixo da sonda presentes no acórdão — 77 de 80 no Acórdão 1616/2023, 72 de 80 no
+1208/2024. O texto está lá; o que quebra a janela de 80 caracteres é **edição do editor dentro dela**:
+anonimização (`[contratada]`, `[farmácia]`) e elisão (`[...]`) inseridas no meio da frase. É falha de
+sonda, não de dado — e é exatamente o que uma taxa de 99,88% esconderia se o relatório só contasse.
+
+**E uma primeira olhada em [D-019](DECISOES.md), de graça, que o gold torna possível:** **99,89% das faixas
+de ouro cabem inteiras dentro de algum chunk** de `c2-a1800-s1` — 11 de 9.835 são partidas por um corte. As
+29,2% que tocam dois chunks são quase todas a sobreposição de um parágrafo fazendo o que ela existe para
+fazer. **Não é veredito** — o veredito é recall, e vem na etapa 8 —, mas é sinal de que o alvo de 1.800 não
+está partindo o material que o gabarito julga.
+
+*Descartada no caminho:* a métrica "que fração do chunk é ouro" (5,0% de média). Ela não mede nada — a
+faixa tem 80 caracteres por construção, então a fração é o inverso do tamanho do chunk. O que mede é
+contenção.
+
+`./teiu verificar` ganhou duas invariantes, e passam na varredura completa: faixa dentro dos limites da
+seção, e `secao.texto[ini:fim]` do gold aparecendo literalmente no excerto da tese — a disciplina de JUR07
+aplicada ao gabarito.

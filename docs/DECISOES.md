@@ -508,3 +508,77 @@ relatório que a origem é essa — a Fase 1 só grava cabeçalhos do GET que es
 Confirmado de passagem, e é notícia ruim para a Fase 5: **nenhuma das 2.423 teses do recorte tem
 `NUMSUMULA`** (230 no arquivo inteiro, todas anteriores a 2022). Cinco delas trazem `PARADIGMATICO =
 'SUMULA'`, o que é pista, não vínculo. A âncora de `consolidado` terá de vir do arquivo de súmulas.
+
+---
+
+## D-029 — 2026-08-16 20:52 — Gold de trecho por sondas literais, em offsets de seção · vigente
+
+Implementa **P-8** de [plano-fase-2.md](plano-fase-2.md) (etapa 2 da Fase 2). Módulo
+[`src/teiu/gold.py`](../src/teiu/gold.py), comando `./teiu avaliacao gold`.
+
+**Contexto.** O gabarito de [D-011](#d-011) casa uma consulta (`ENUNCIADO`) com um acórdão, e isso mede se
+a busca acha o *documento* certo. Não mede se o chunking é bom — a pergunta que [D-019](#d-019) deixou
+aberta desde a Fase 1. Para medi-la é preciso saber **onde**, dentro do acórdão, está o trecho que o TCU
+selecionou. O `EXCERTO` não serve como âncora direta: §2.2 do plano mediu que ele é montagem editorial —
+rótulos, elisões, trechos costurados —, e nenhum dos 300 excertos sondados era fatia contígua do inteiro
+teor.
+
+**Decisão.** Quatro sondas literais de 80 caracteres por excerto, a 20%, 40%, 60% e 80% do texto limpo,
+procuradas caractere a caractere no texto das seções do acórdão casado. Cada ocorrência vira uma faixa em
+`avaliacao_gold`, gravada como **offset de seção** — `(tese_id, secao_id, char_inicio, char_fim, sondas)`.
+A localização é função pura sobre texto, testável sem banco; a varredura completa custa 3,7 s, então não
+há estado incremental: o comando recalcula tudo e reescreve a tabela numa transação só.
+
+**Por quê offset de seção, e não id de chunk.** É a propriedade que faz o gold servir para o que ele
+existe: rechunkar o corpus com outro alvo não invalida uma linha de `avaliacao_gold`. Se o gold apontasse
+chunks, ele mudaria junto com a coisa que deveria julgar, e a etapa 8 — que rechunka com alvo menor para
+responder [D-019](#d-019) — não teria régua fixa contra a qual comparar.
+
+**Três regras que a medição decidiu, e que o plano não tinha:**
+
+1. **Toda ocorrência vira gold, inclusive a ambígua.** 14,5% das sondas que casam, casam em mais de um
+   ponto do acórdão, e **90% dessas são o mesmo trecho aparecendo no `RELATORIO` *e* no `VOTO`** — o padrão
+   do TCU, em que o voto transcreve a instrução (238 dos 270 casos medidos; só 28 são repetição dentro da
+   mesma seção). As duas cópias existem literalmente no documento, e recuperar qualquer uma é resposta
+   certa para "ache o trecho". Descartar as ambíguas deixaria **2,3% das teses sem gold nenhum**, em troca
+   de nada.
+2. **Faixas que se tocam na mesma seção são fundidas, e só se o texto fundido continuar sendo fatia
+   literal do excerto.** A condição não é purismo: juntar duas sondas separadas por uma elisão editorial
+   produziria uma faixa contendo texto que o TCU não selecionou. Com ela, a invariante do `verificar` vale
+   por construção. São 28 fusões em 9.835 faixas.
+3. **Teto de 20 ocorrências por sonda, e ele é reportado quando dispara.** A busca é por ocorrências
+   *sobrepostas*, e uma sonda tirada de trecho repetitivo — pontilhado, tabela de valores — casa em cada
+   deslocamento possível. Disparou em 6 sondas do recorte; as ocorrências cortadas são vizinhas das que
+   ficaram e caem na mesma faixa depois da fusão. O contador vai para o relatório: teto que corta em
+   silêncio é o modo de falha desta fase.
+
+**Rejeitado: sonda de reserva mais curta para as não-localizadas.** Três teses de 2.423 (0,12%) não têm
+nenhuma sonda casada, e uma segunda passada com janelas de 40 caracteres provavelmente resgataria as três
+— o diagnóstico mostra prefixos e sufixos de até 77 dos 80 caracteres presentes no acórdão. Não se faz:
+misturaria duas definições de gold na mesma tabela, e uma âncora de 40 caracteres é fraca o bastante para
+casar em qualquer lugar. O que as três teses valem é o **diagnóstico**, não o resgate — ver abaixo.
+
+**Consequência.** **2.420 de 2.423 teses localizadas — 99,88%**, em 9.835 faixas de ouro (média de 4,06
+por tese), 3,7 s de varredura completa. `./teiu verificar` ganhou duas invariantes: faixa dentro dos
+limites da seção, e `secao.texto[ini:fim]` do gold aparecendo literalmente no excerto da tese — a
+disciplina de JUR07 aplicada ao gabarito. `./teiu avaliacao carregar` passa a terminar no gold, porque
+ele é função do excerto e do corpus, e os dois acabaram de ser mexidos.
+
+O viés de §2.2 se confirma na varredura completa, e §11 obriga a repetir em todo relatório: **o `VOTO`
+tem 76,5% das faixas de ouro e 17,9% dos chunks; o `RELATORIO` tem 19,6% do ouro e 62,9% dos chunks.**
+Recall de trecho medido neste gabarito é recall no voto. E o `QUORUM` fecha com **zero faixas de ouro em
+28.751 chunks**, o que é a primeira medição a favor de [P-3](plano-fase-2.md) — deixá-lo fora da perna
+vetorial deixou de ser argumento e virou número.
+
+**As três não-localizadas têm causa nomeada, e ela não é o corpus.** O diagnóstico compara o maior prefixo
+e o maior sufixo de cada sonda presentes no acórdão: 77 de 80 no Acórdão 1616/2023, 72 de 80 no
+1208/2024. O texto **está lá**; o que quebra a janela é edição do editor dentro dela — anonimização
+(`[contratada]`, `[farmácia]`, `[responsável]`) e elisão (`[...]`) inseridas no meio da frase. É falha de
+sonda, não de dado, e é o tipo de coisa que uma taxa de 99,88% esconderia se o relatório só contasse.
+
+**De passagem, a primeira olhada em [D-019](#d-019), e ela é favorável ao alvo de 1.800:** **99,89% das
+faixas de ouro cabem inteiras dentro de algum chunk** — 11 de 9.835 são partidas por um corte. As 29,2%
+que tocam dois chunks são, quase todas, a sobreposição de um parágrafo fazendo o que ela existe para
+fazer. Não é veredito: o veredito é recall, e vem na etapa 8. Vale registrar também a métrica que foi
+**descartada** no caminho — "que fração do chunk é ouro" dá 5,0% e não mede nada, porque a faixa tem 80
+caracteres por construção e 80/1.600 é 5%. O que mede é contenção.

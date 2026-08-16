@@ -5,6 +5,12 @@ deste acórdão", é "está exatamente nestes offsets desta seção". Se a fatia
 bater, a rastreabilidade é decorativa.
 
 Varredura completa, não amostra. Sai com código diferente de zero se algo falhar.
+
+A Fase 2 acrescentou as duas checagens do gold de trecho (P-8), pela mesma razão:
+uma faixa de ouro é uma afirmação sobre offsets de seção, e se a fatia não for
+literalmente o que o TCU selecionou, toda medição de recall de trecho mede outra
+coisa. Elas não dependem da versão de chunking — o gold vive em offsets de seção
+justamente para sobreviver a rechunkagem.
 """
 
 from __future__ import annotations
@@ -110,6 +116,27 @@ CHECAGENS = [
         """
         SELECT count(*) FROM acordao_chunks
          WHERE versao_pipeline = %(versao)s AND btrim(prefixo_contextual) = ''
+        """,
+    ),
+    Checagem(
+        "gold dentro da seção",
+        "faixa de ouro não pode passar dos limites do texto da seção",
+        """
+        SELECT count(*) FROM avaliacao_gold g
+          JOIN acordao_secoes s ON s.id = g.secao_id
+         WHERE g.char_inicio < 0 OR g.char_fim > s.n_chars
+           OR g.char_fim <= g.char_inicio
+        """,
+    ),
+    Checagem(
+        "gold é trecho do excerto",
+        "secao.texto[ini:fim] do gold tem que aparecer literalmente no excerto da tese",
+        """
+        SELECT count(*) FROM avaliacao_gold g
+          JOIN acordao_secoes s ON s.id = g.secao_id
+          JOIN jurisprudencia_selecionada js ON js.id = g.tese_id
+         WHERE strpos(js.excerto,
+                      substr(s.texto, g.char_inicio + 1, g.char_fim - g.char_inicio)) = 0
         """,
     ),
     Checagem(

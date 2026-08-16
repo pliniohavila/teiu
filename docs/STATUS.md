@@ -4,10 +4,43 @@
 > Detalhe de fase concluída vive no plano da fase, não aqui.
 > Histórico de levas anteriores a "Onde parou": `git log`, [DECISOES.md](DECISOES.md).
 
-**Última atualização:** 2026-08-16 20:30
-**Commit:** b9b81a3 — Fase 2 etapa 1: gabarito da Jurisprudência Selecionada no banco
+**Última atualização:** 2026-08-16 20:55
+**Commit:** (esta leva) — Fase 2 etapa 2: gold de trecho localizado
 
 ## Onde parou
+
+**Etapa 2 da Fase 2 concluída** — o gold de trecho (P-8). Módulo [`src/teiu/gold.py`](../src/teiu/gold.py)
+e o comando `./teiu avaliacao gold`, que agora também fecha o `avaliacao carregar`. A decisão está em
+[D-029](DECISOES.md), e os números em [§18 do plano da fase](plano-fase-2.md).
+
+| | |
+|---|---:|
+| Teses com gold localizado | **2.420 de 2.423 — 99,88%** |
+| Faixas de ouro em `avaliacao_gold` | **9.835** (média 4,06 por tese) |
+| Sondas ambíguas (casam em mais de um ponto) | 1.191 — **14,5% das casadas** |
+| Não-localizadas | **3**, todas com causa diagnosticada |
+| Varredura completa | **3,7 s** |
+
+Três coisas que a sondagem de §2.2 não tinha visto, e que mudaram o desenho:
+
+- **A ambiguidade.** §2.2 mediu se o excerto casava, não se casava em *um* lugar. Casa em mais de um em
+  14,5% dos casos, e **90% disso é o mesmo trecho no `RELATORIO` e no `VOTO`** — o voto transcreve a
+  instrução. Toda ocorrência vira gold: descartar as ambíguas custaria 2,3% das teses e não compraria
+  precisão.
+- **As três não-localizadas não são falha de corpus, são falha de sonda.** O texto está no acórdão — o
+  diagnóstico acha prefixos de até 77 dos 80 caracteres —, e o que quebra a janela é edição do editor
+  dentro dela: `[contratada]`, `[farmácia]`, `[...]`.
+- **O `QUORUM` fechou com zero faixas de ouro em 28.751 chunks**, que é a primeira medição a favor de P-3.
+
+De graça, e é a primeira olhada em [D-019](DECISOES.md): **99,89% das faixas de ouro cabem inteiras dentro
+de algum chunk** de `c2-a1800-s1`; 11 de 9.835 são partidas por corte. Não é veredito — o veredito é
+recall, na etapa 8 —, mas o alvo de 1.800 não está partindo o material que o gabarito julga.
+
+Testes: **59 passando** (46 mais 13 novos). `./teiu verificar` ganhou duas invariantes do gold — faixa
+dentro da seção, e a fatia da seção aparecendo literal no excerto — e as **doze** passam na varredura
+completa. O corpus não foi tocado.
+
+## Onde parou (leva anterior, 2026-08-16 20:30)
 
 **Etapa 1 da Fase 2 concluída** — a primeira leva de código desde `c6425cd`. Migração
 [`004_busca.sql`](../migrations/004_busca.sql), módulo `src/teiu/avaliacao.py` e o comando
@@ -112,15 +145,15 @@ plano de desenvolvimento ganhou caixas de progresso por fase.
 ## Próxima tarefa
 
 - ~~Etapa 1 — migração `004_busca.sql` e carga da Jurisprudência Selecionada~~ — concluída em 2026-08-16.
-- **Etapa 2 — localização do gold de trecho** (P-8 de [plano-fase-2.md](plano-fase-2.md)): quatro sondas
-  literais de 80 caracteres por `EXCERTO`, a 20/40/60/80% do texto limpo, casadas contra
-  `acordao_secoes.texto`; offsets gravados em `avaliacao_gold`, que a migração 004 já criou. É função pura
-  sobre texto, testável sem banco. Termina no **% de teses com gold localizado em varredura completa** — a
-  sondagem de §2.2 viu 99,3% em 300 teses, e as não-localizadas entram no relatório, nunca são
-  descartadas em silêncio.
-- Depois, etapa 3 (`lexema_df` e seleção por raridade) e a **etapa 4, que é a régua da fase**: recall@20
-  lexical puro sobre as 2.423 teses, para confirmar ou corrigir os 57% ± 6 de §2.4. Nenhuma delas depende
-  de decisão em aberto.
+- ~~Etapa 2 — localização do gold de trecho (P-8)~~ — concluída em 2026-08-16, 99,88% localizadas.
+- **Etapa 3 — `lexema_df` e seleção por raridade** (P-5 de [plano-fase-2.md](plano-fase-2.md)): tabela
+  preenchida por `ts_stat` sobre `acordao_chunks` e recalculada ao fim do `chunkar`; seleção de termos
+  como função pura (limiar de df, K mais raros); teto de candidatos antes do ranqueamento. A latência já
+  está medida em §2.4 (0,28 s de mediana, 0,45 s de pior caso) — o que falta medir é **o efeito do teto
+  sobre o recall**, porque ele corta em ordem física, não em ordem de relevância.
+- Depois, a **etapa 4, que é a régua da fase**: recall@20 lexical puro sobre as 2.423 teses, para confirmar
+  ou corrigir os 57% ± 6 de §2.4. Agora ela pode medir **os dois níveis** — acórdão e trecho —, porque o
+  gold de trecho existe. Nenhuma das duas depende de decisão em aberto.
 - Só então embedding e índice no corpus inteiro (~1 h 50 min), fusão, e as voltas de comparação de 3 horas
   que fecham a dimensão do vetor, o alvo de chunk e o prefixo.
 
@@ -146,6 +179,15 @@ plano de desenvolvimento ganhou caixas de progresso por fase.
 - ~~O CSV da Jurisprudência Selecionada (112 MB) foi baixado só para medir, fora de `dados/`~~ — resolvido
   em 2026-08-16: `./teiu avaliacao carregar` o baixa pelo caminho versionado, e ele está em `dados/`
   (agora 2,09 GB no total, e igualmente preservável).
+- **Três teses do recorte não têm gold de trecho** ([D-029](DECISOES.md)), e a causa está diagnosticada:
+  a janela de 80 caracteres cai sobre uma edição do editor (`[contratada]`, `[...]`). Elas entram no
+  relatório da etapa 2 e sairão do denominador de recall de trecho, nunca em silêncio. Uma sonda de reserva
+  mais curta resgataria as três e foi **rejeitada** — misturaria duas definições de gold na mesma tabela.
+- **O TCU anonimiza nomes no `EXCERTO` da Jurisprudência Selecionada, e não no inteiro teor** — achado de
+  passagem no diagnóstico das não-localizadas: `[farmácia]`, `[responsável]`, `[contratada]` aparecem no
+  gabarito, e o nome real está no acórdão que o corpus carrega. Não muda nada na Fase 2, mas é dado novo
+  para a decisão de LGPD que bloqueia a Fase 3: a busca vai recuperar o nome que o próprio TCU escolheu
+  omitir na versão editorial.
 - **A numeração D-028…D-038 que o plano da Fase 2 pré-alocou para P-1…P-11 não vale.** A ordem de execução
   de §15 não é a ordem das propostas — P-9 foi a primeira a ser implementada e virou D-028. O preâmbulo de
   §3 do plano foi corrigido e as setas `(→ D-0NN)` saíram dos títulos; o número passa a ser atribuído no

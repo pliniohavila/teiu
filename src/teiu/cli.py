@@ -9,6 +9,7 @@
   python -m teiu verificar
   python -m teiu medir
   python -m teiu avaliacao carregar     # gabarito da Fase 2
+  python -m teiu avaliacao gold         # localiza o trecho de ouro (P-8)
 """
 
 from __future__ import annotations
@@ -17,7 +18,7 @@ import argparse
 import sys
 from datetime import date, datetime
 
-from . import (atualizacao, avaliacao, chunking, config, db, download,
+from . import (atualizacao, avaliacao, chunking, config, db, download, gold,
                indexacao, ingestao, manifesto, medicao, verificacao)
 
 
@@ -340,6 +341,30 @@ def cmd_avaliacao_carregar(args) -> int:
         )
     print(texto)
     _salvar_relatorio(texto, "fase2-avaliacao-carga")
+
+    # O gold de trecho vem junto (§12): ele é função do excerto e do corpus, e
+    # os dois acabam de ser mexidos. Custa segundos, e deixar para depois é
+    # deixar o gabarito meio pronto sem nada dizendo isso.
+    print("\n== gold de trecho")
+    return cmd_avaliacao_gold(args)
+
+
+def cmd_avaliacao_gold(args) -> int:
+    """Localiza o trecho de ouro de cada tese e reescreve `avaliacao_gold` (P-8)."""
+    versao = _versao_de(args)
+    with db.conectar() as conn:
+        with atualizacao.trava_exclusiva(conn):
+            resultado = gold.localizar_recorte(conn, args.ano_inicial)
+        # A procedência vem do banco, não do manifesto: localizar gold é
+        # trabalho local, e não deve exigir rede para carimbar o relatório.
+        url = avaliacao.arquivo_carregado(conn)
+        texto = gold.relatorio(
+            conn, resultado, versao, url,
+            download.caminho_de(url) if url else None,
+            args.ano_inicial,
+        )
+    print(texto)
+    _salvar_relatorio(texto, "fase2-gold")
     return 0
 
 
@@ -402,10 +427,18 @@ def main(argv: list[str] | None = None) -> int:
     p = sub.add_parser("avaliacao", help="o conjunto de avaliação da Fase 2")
     sub_aval = p.add_subparsers(dest="subcomando", required=True)
     q = sub_aval.add_parser("carregar",
-                            help="baixa a Jurisprudência Selecionada e casa com o corpus")
+                            help="baixa a Jurisprudência Selecionada, casa com o "
+                                 "corpus e localiza o gold")
     q.add_argument("--ano-inicial", type=int, default=None)
     q.add_argument("--forcar-download", action="store_true")
+    _opcoes_de_chunking(q)   # a carga termina no gold, e o relatório dele mede diluição
     q.set_defaults(func=cmd_avaliacao_carregar)
+
+    q = sub_aval.add_parser("gold",
+                            help="localiza o trecho de ouro de cada tese (P-8)")
+    q.add_argument("--ano-inicial", type=int, default=None)
+    _opcoes_de_chunking(q)
+    q.set_defaults(func=cmd_avaliacao_gold)
 
     args = parser.parse_args(argv)
     return args.func(args)

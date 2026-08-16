@@ -46,7 +46,8 @@ Os demais comandos:
 | `./teiu atualizar` | relê o manifesto e reprocessa só o que mudou — é o que o cron chama |
 | `./teiu verificar` | confere as invariantes do corpus; sai com código ≠ 0 se falhar |
 | `./teiu medir` | relatório de medição |
-| `./teiu avaliacao carregar` | baixa a Jurisprudência Selecionada e a casa com o corpus — o gabarito da Fase 2 ([D-028](docs/DECISOES.md)) |
+| `./teiu avaliacao carregar` | baixa a Jurisprudência Selecionada, casa com o corpus e localiza o gold — o gabarito da Fase 2 ([D-028](docs/DECISOES.md)) |
+| `./teiu avaliacao gold` | só a localização do trecho de ouro de cada tese ([D-029](docs/DECISOES.md)) |
 
 A atualização automática está **suspensa por decisão** ([D-026](docs/DECISOES.md)): o corpus está congelado
 na publicação do TCU de 14/08/2026 e `./teiu atualizar` roda sob demanda. Para retomar o ciclo diário, sem

@@ -124,6 +124,22 @@ def teses_do_arquivo(conn, arquivo_url: str) -> int:
         return cur.fetchone()[0]
 
 
+def arquivo_carregado(conn) -> str | None:
+    """De qual arquivo vieram as teses que estão no banco.
+
+    É o que dá procedência a um relatório sem passar pelo manifesto — e
+    portanto sem rede. Se houver mais de um (o do TCU e algum sintético de
+    teste), vence o que tem mais teses.
+    """
+    with conn.cursor() as cur:
+        cur.execute(
+            "SELECT arquivo_origem FROM jurisprudencia_selecionada"
+            " GROUP BY arquivo_origem ORDER BY count(*) DESC LIMIT 1"
+        )
+        linha = cur.fetchone()
+    return linha[0] if linha else None
+
+
 def carregar_arquivo(
     conn,
     arquivo: ArquivoManifesto,

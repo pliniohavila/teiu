@@ -14,8 +14,17 @@ from . import config
 from .manifesto import ArquivoManifesto
 
 
+def caminho_de(url: str) -> Path:
+    """O caminho em cache de uma URL do manifesto — sem precisar do manifesto.
+
+    Quem já tem o registro em `ingestao_arquivos` tem a URL e não precisa de
+    rede só para achar o arquivo que já está em disco.
+    """
+    return config.CACHE_DIR / url.rsplit("/", 1)[-1]
+
+
 def caminho_local(arquivo: ArquivoManifesto) -> Path:
-    return config.CACHE_DIR / arquivo.url.rsplit("/", 1)[-1]
+    return caminho_de(arquivo.url)
 
 
 def baixar(arquivo: ArquivoManifesto, forcar: bool = False) -> tuple[Path, dict | None]:
