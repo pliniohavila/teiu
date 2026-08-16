@@ -5,7 +5,7 @@
 > Histórico de levas anteriores a "Onde parou": `git log`, [DECISOES.md](DECISOES.md).
 
 **Última atualização:** 2026-08-16 20:55
-**Commit:** (esta leva) — Fase 2 etapa 2: gold de trecho localizado
+**Commit:** 1f1bc8b — Fase 2 etapa 2: gold de trecho localizado
 
 ## Onde parou
 
