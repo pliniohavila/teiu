@@ -5,7 +5,7 @@
 > Histórico de levas anteriores a "Onde parou": `git log`, [DECISOES.md](DECISOES.md).
 
 **Última atualização:** 2026-08-16 22:40
-**Commit:** (esta leva) — Fase 2 etapa 3: perna lexical por raridade, teto descartado
+**Commit:** bca9759 — Fase 2 etapa 3: perna lexical por raridade, teto descartado
 
 ## Onde parou
 
