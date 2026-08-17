@@ -5,7 +5,7 @@
 > Histórico de levas anteriores a "Onde parou": `git log`, [DECISOES.md](DECISOES.md).
 
 **Última atualização:** 2026-08-17 17:20
-**Commit:** (esta leva) — Fase 2 etapa 4: a régua da fase, medida sobre as 2.423 teses
+**Commit:** 242ac4e — Fase 2 etapa 4: a régua da fase, medida sobre as 2.423 teses
 
 ## Onde parou
 
