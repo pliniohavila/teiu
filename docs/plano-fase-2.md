@@ -205,6 +205,13 @@ ordem de relevância — o Postgres para de procurar depois de 20.000 acertos, s
 que os melhores estavam nos primeiros 20.000. **A latência está resolvida; o efeito sobre o recall é a
 etapa 3 de §15.**
 
+> **A etapa 3 mediu, e o teto está descartado** — ver [§18](#etapa-3--como-limitar-os-candidatos-da-perna-lexical-p-5-16082026) e
+> [D-030](DECISOES.md#d-030). A ressalva do parágrafo acima era a coisa certa a desconfiar, e o preço é
+> maior do que "alguns dos melhores ficam de fora": a varredura por bloco interrompida faz o conjunto de
+> candidatos cair quase inteiro dentro de **um único ano** do corpus. A linha do teto nesta tabela mede
+> uma busca que já não é sobre o mesmo corpus das outras duas — e a comparação "cortar 45% do corpus
+> contra manter o corpus inteiro com teto" comparava, sem saber, duas formas de encolher o corpus.
+
 ### 2.5 Embedding em CPU custa dias, não horas ⚠️
 
 > **Superada em parte por §2.8.** Os números de velocidade desta seção valem para CPU, e a máquina tem
@@ -743,6 +750,14 @@ SELECT id, acordao_id, ts_rank_cd(tsv, %(consulta)s::tsquery, 32) AS escore
  LIMIT %(k)s;
 ```
 
+> **A etapa 3 tirou o `LIMIT %(teto)s` desta consulta** ([§18](#18-resultados-por-etapa),
+> [D-030](DECISOES.md#d-030)). O que ficou no lugar é a mesma consulta sem o teto, com a seleção de termos
+> mais estreita — o corte passa a ser em ordem de raridade, antes de o casamento acontecer, e não em
+> ordem de bloco depois dele. O `LIMIT` externo, o normalizador `32` e a montagem do `tsquery` continuam
+> exatamente como descritos abaixo. O desempate por `id` no `ORDER BY` é acréscimo da etapa 3: os escores
+> de `ts_rank_cd` empatam às dezenas, e sem desempate duas execuções da mesma consulta trocam de
+> resultado.
+
 Dois detalhes que a medição de §2.3 obriga a explicitar. O `LIMIT` interno é o teto de candidatos: sem ele
 não há garantia de latência, porque a seleção por raridade reduz o conjunto mas não o limita — e §2.4
 mostra o efeito, com o pior caso caindo de 13,72 s para 0,45 s. E o
@@ -891,9 +906,13 @@ provar.
 | Comando | O que faz |
 |---|---|
 | `./teiu avaliacao carregar` | baixa e carrega a Jurisprudência Selecionada; casa com `acordaos`; localiza o gold |
+| `./teiu avaliacao gold` | só a localização do trecho de ouro (etapa 2) |
+| `./teiu avaliacao teto` | compara formas de limitar os candidatos da perna lexical (etapa 3) |
+| `./teiu lexemas [--recalcular]` | mostra e recalcula a `lexema_df` (etapa 3) |
+| `./teiu buscar "texto" [--k --teto --limiar --termos]` | a perna lexical pela linha de comando |
 | `./teiu embeddar [--modelo M] [--lote 32] [--dispositivo cuda\|cpu] [--secoes ...]` | gera embeddings; retomável |
 | `./teiu indexar [--modelo M]` | cria o índice HNSW com `maintenance_work_mem` elevado |
-| `./teiu buscar "texto" [--de --ate --colegiado --relator --secao --k]` | a busca pela linha de comando |
+| `./teiu buscar` ganha `[--de --ate --colegiado --relator --secao]` | os filtros de §9, na etapa 9 |
 | `./teiu avaliar [--modelo M] [--pesos 1,1] [--k 60] [--so-lexical\|--so-vetorial]` | relatório de §11 |
 | `./teiu servir [--porta 8000]` | sobe a API |
 | `./teiu chunkar` | ganha o recálculo de `lexema_df` ao fim |
@@ -1033,7 +1052,7 @@ Dez etapas. A ordem continua sendo **o que se mede sem embedding vem antes** —
 |---|---|---|
 | 1 | ✅ Migração 004 + carga da Jurisprudência Selecionada | 17.754 teses no banco, 2.423 no recorte, 2.169 casadas — **§18** |
 | 2 | ✅ Localização do gold de trecho (P-8) | % de teses com gold localizado, em varredura completa — **99,88%, §18** |
-| 3 | `lexema_df` + seleção por raridade e teto (P-5) | **o efeito do teto sobre o recall** — a latência já está medida em §2.4 (0,28 s de mediana, 0,45 s de pior caso) |
+| 3 | ✅ `lexema_df` + seleção por raridade e teto (P-5) | **o efeito do teto sobre o recall** — medido, e o teto foi descartado: recall@20 de 16,7% contra 38,3% sem ele, **§18** |
 | 4 | `./teiu avaliar --so-lexical` nas 2.423 teses | **recall@20 lexical puro — confirma ou corrige os 57% ± 6 de §2.4. É a régua da fase** |
 | 5 | Serviço de embedding (P-2, P-11) + teste `fp16`×`fp32` | 251 chunks/s medidos na máquina; cosseno > 0,999 |
 | 6 | Embedding e índice, 384 dim, corpus inteiro | ~1 h 50 min; recall vetorial puro sobre o conjunto inteiro |
@@ -1069,6 +1088,7 @@ o custo de 36 horas tornava retórica.
 | Índice HNSW maior que o cache | Latência dominada por I/O | Medir frio e quente; `shared_buffers` é a primeira alavanca, e depende de §14.1 |
 | Modelo aberto fraco em português jurídico | Compromete tudo a jusante | Risco herdado de [D-003](DECISOES.md); agora medido no corpus inteiro, em ~2 h, antes de qualquer compromisso |
 | Conjunto de avaliação enviesado ao Plenário e ao VOTO | Recall medido melhor que o real | Cortes obrigatórios por colegiado e por seção (§11); dito no relatório |
+| **A consulta do gabarito é um enunciado, não uma pergunta de gente** (etapa 3) | Todo número da fase mede um tipo de consulta que não é o de JUR02 — inclusive a régua da etapa 4 | Sem mitigação técnica: os números valem para **comparar configurações**, não para prever o que o usuário vê. Declarado em todo relatório; corrigir exige consultas humanas com julgamento humano |
 | **VRAM disputada com o Windows** (§2.8) | Rodada morre no meio por falta de memória na placa | Lote configurável, com redução automática e nova tentativa (§5); pico medido de 407 MB contra 3,1 GB livres |
 | `fp16` degradar a qualidade sem sintoma | Recuperação pior sem causa aparente | Conferido (cosseno > 0,999) e transformado em teste de regressão (§13) |
 | Rodada de embedding cai no meio | Perda de trabalho | Retomável por anti-junção, lista fechada antes da escrita ([D-025](DECISOES.md)), trava de [D-024](DECISOES.md) |
@@ -1164,3 +1184,88 @@ contenção.
 `./teiu verificar` ganhou duas invariantes, e passam na varredura completa: faixa dentro dos limites da
 seção, e `secao.texto[ini:fim]` do gold aparecendo literalmente no excerto da tese — a disciplina de JUR07
 aplicada ao gabarito.
+
+### Etapa 3 — Como limitar os candidatos da perna lexical (P-5) ✅ *16/08/2026*
+
+Decisão em [D-030](DECISOES.md#d-030). A pergunta que a etapa tinha para responder era estreita — *o que o
+teto de candidatos custa em recall* — e a resposta derrubou o teto.
+
+**`lexema_df`, primeiro.** `ts_stat` sobre os 1.224.449 chunks: **1.235.169 lexemas distintos**, 123 MB,
+**45 s** de recálculo. E uma correção de §2.3: **só 4 lexemas estão em 100% dos chunks** — `acorda`,
+`seca`, `tcu`, `trech` —, não sete. `sessa` (1.224.418), `process` e `rel` (1.224.264) param a alguns
+milhares do total; a amostra de 3% arredondava os três para 100%. Do outro lado da distribuição,
+**573.646 lexemas aparecem num chunk só** — 46% da tabela é hapax, que é o material que a seleção por
+raridade existe para achar.
+
+**A sondagem.** 120 teses do recorte, sorteadas por `md5(chave_origem)`, todas com gold de trecho; nove
+configurações sobre a mesma amostra; profundidade de 300 trechos por consulta; `k` = 20.
+
+| teto | limiar | termos | candidatos | mediana | p95 | pior | r@1 | r@20 | MRR | trecho | perdeu | ganhou | z |
+|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| — | 5% | 10 | 123.102 | 2,50 s | 5,09 s | 6,30 s | 4,2% | **38,3%** | 0,110 | 15,8% | — | — | — |
+| **20k** | 5% | 10 | 20.000 | 0,42 s | 0,54 s | 0,57 s | 3,3% | **16,7%** | 0,059 | 6,7% | 34 | 8 | **4,0** |
+| **100k** | 5% | 10 | 100.000 | 1,95 s | 2,35 s | 2,43 s | 5,0% | 34,2% | 0,113 | 17,5% | 10 | 5 | 1,3 |
+| — | 100% | 8 | 75.576 | 0,98 s | 4,08 s | 5,52 s | 2,5% | **40,8%** | 0,101 | 16,7% | 5 | 8 | −0,8 |
+| — | 2% | 10 | 52.645 | 0,67 s | 1,33 s | 2,29 s | 3,3% | 36,7% | 0,103 | 18,3% | 10 | 8 | 0,5 |
+| **—** | **1%** | **10** | **21.675** | **0,23 s** | **0,55 s** | 0,91 s | 2,5% | **35,8%** | 0,099 | 15,8% | 15 | 12 | 0,6 |
+| — | 0,5% | 10 | 8.079 | 0,08 s | **0,29 s** | 5,24 s | 0,8% | 30,8% | 0,077 | 13,3% | 18 | 9 | 1,7 |
+| — | 1% | 6 | 16.321 | 0,15 s | 0,40 s | 0,49 s | 1,7% | 34,2% | 0,087 | 15,0% | 17 | 12 | 0,9 |
+| — | 1% | 4 | 11.376 | 0,11 s | 0,22 s | 0,36 s | 0,8% | 29,2% | 0,071 | 11,7% | 21 | 10 | 2,0 |
+
+`z` é McNemar contra a referência, sobre as consultas em que as duas discordam: `(perdeu − ganhou) /
+√(perdeu + ganhou)`. Com 120 consultas o erro padrão de um recall de 35% é de 4,3 pontos, e quase toda
+diferença desta tabela é menor que isso — o teste pareado é o que separa diferença de sorteio.
+
+**O teto não é um teto, é um recorte temporal.** Numa consulta da amostra, com teto de 20.000:
+
+| ano | candidatos que o teto deixou passar |
+|---|---:|
+| 2022 | 1 |
+| 2023 | 1 |
+| **2024** | **19.990** |
+| 2025 | 6 |
+| 2026 | 2 |
+
+O `LIMIT` interrompe uma varredura em ordem de bloco, e os blocos estão em ordem de carga, que é por ano.
+Isso reposiciona a tabela de §2.4: a comparação "cortar 45% do corpus contra manter o corpus inteiro com
+teto" comparava, sem saber, **duas formas de encolher o corpus** — e a segunda é pior, porque encolhe 92%
+em vez de 45% e não declara o quê.
+
+**A leitura que decide o padrão.** Ao mesmo orçamento de ~20 mil candidatos, o teto entrega 16,7% de
+recall@20 e a seleção por raridade entrega 35,8% — **mais que o dobro, e mais rápido** (0,23 s contra
+0,42 s de mediana). Fora a linha do teto, **todas as configurações caem entre 29% e 41% de recall@20, e
+só a de 4 termos chega ao limite de |z| = 2 contra a referência**; o que separa umas das outras por uma
+ordem de grandeza é a latência. O padrão adotado — **limiar de 1%, 10 termos, sem teto** — é o ponto onde
+a mediana cai 11× e o recall não se move além do ruído (z = 0,6).
+
+**O gatilho de contingência de P-5 não disparou.** A regra era trocar por uma extensão de BM25 se a
+seleção por raridade não pusesse o p95 abaixo de 300 ms. Ela põe: limiar de 0,5% fecha em **0,29 s de
+p95**. O padrão escolhido fica em 0,55 s porque os 5 pontos de recall@20 que separam as duas linhas valem
+mais, nesta fase, do que 250 ms — e a troca fica medida, para o dia em que a API precisar dela.
+
+**E uma medição que não fecha, declarada em vez de escondida.** A linha "8 termos mais raros, sem limiar"
+é a configuração da sondagem de §2.4, e dá **40,8% de recall@20** aqui contra os **56,7%** relatados lá.
+É a melhor linha da grade, o que é coerente, mas 16 pontos abaixo. As amostras são diferentes (120 teses
+contra 60) e a de §2.4 usava uma `lexema_df` amostrada em 3% dos chunks, que ordena a raridade pior.
+**A etapa 4 decide**, sobre as 2.423 teses — é literalmente o que ela existe para fazer.
+
+**O defeito que a grade não pegou, e o que ele diz do gabarito.** Um teste de fumaça com uma consulta
+escrita à mão — *"responsabilidade solidária de empresa contratada por sobrepreço em obra pública"* —
+levou **15,4 segundos** com o padrão recém-escolhido. Nenhum dos termos fica abaixo de 1%, a regra de
+borda para esse caso era "use todos", e ela ressuscita o `OR` ingênuo de §2.3: o mais raro é `sobreprec`
+(1,79% do corpus), o mais comum é `public` (41,3%), e juntos dão 788 mil candidatos. A regra passou a ser
+uma **banda em torno do termo mais raro** — até o dobro do df dele —, que devolve `sobreprec` e `solid`,
+53 mil candidatos e **0,59 s**.
+
+O conserto é pequeno; o que ele revela não é. **Nenhuma das 120 teses da sondagem cai nesse caso no
+limiar de 1%** — só três caem, e no limiar de 0,5%, que é o que explica o pior caso de 5,24 s daquela
+linha. O gabarito é feito de **enunciados**: texto editorial denso, redigido para ser preciso, cheio de
+termo raro. **A consulta que uma pessoa digita não é isso.** A grade mediu recall e latência sobre um tipo
+de consulta que não é o de JUR02, e isso limita o que qualquer número desta fase pode prometer — inclusive
+o da etapa 4. Continua valendo como régua **de comparação entre configurações**, que é para o que ela
+existe; não vale como previsão do que o usuário vai ver. Corrigir exigiria consultas escritas por gente,
+com julgamento humano, e isso não está no plano de nenhuma fase.
+
+*Descartado no caminho:* medir o teto contra a hipótese de que ele corta "os piores candidatos primeiro".
+Não corta nada por qualidade: a ordem é de bloco. Uma vez visto o histograma por ano, não há variante do
+teto que valha medir — nem 5.000, nem 50.000 —, porque todas recortam a mesma dimensão errada.

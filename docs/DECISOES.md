@@ -582,3 +582,103 @@ que tocam dois chunks são, quase todas, a sobreposição de um parágrafo fazen
 fazer. Não é veredito: o veredito é recall, e vem na etapa 8. Vale registrar também a métrica que foi
 **descartada** no caminho — "que fração do chunk é ouro" dá 5,0% e não mede nada, porque a faixa tem 80
 caracteres por construção e 80/1.600 é 5%. O que mede é contenção.
+
+## D-030 — 2026-08-16 22:15 — Perna lexical por raridade; o teto de candidatos é descartado · vigente
+
+Implementa **P-5** de [plano-fase-2.md](plano-fase-2.md) (etapa 3 da Fase 2). Módulos
+[`src/teiu/busca_lexical.py`](../src/teiu/busca_lexical.py) e
+[`src/teiu/metricas.py`](../src/teiu/metricas.py), migração
+[`005_lexema_df_versao.sql`](../migrations/005_lexema_df_versao.sql), comandos `./teiu lexemas`,
+`./teiu buscar` e `./teiu avaliacao teto`.
+
+**Contexto.** §2.3 mediu que a perna lexical do plano de desenvolvimento não sobrevive ao corpus: os
+lexemas de uma tese em `OR` casam 97,7% dos 1.224.449 chunks, e ranquear o que casou leva 142 s, porque
+`ts_rank_cd` não tem suporte de índice. P-5 propôs duas defesas: **selecionar só os termos raros** e **pôr
+um teto de candidatos** — um `LIMIT` antes do ranqueamento — cujo efeito na latência §2.4 já tinha medido
+(pior caso de 13,72 s para 0,45 s) e cujo efeito no recall ficou explicitamente para esta etapa.
+
+**Decisão.**
+
+1. **`lexema_df` preenchida por `ts_stat` sobre `acordao_chunks`, por versão de chunking**, recalculada ao
+   fim do `chunkar` e por `./teiu lexemas --recalcular`. Nunca por consulta.
+2. **A seleção de termos é função pura** — recebe lexemas com df, devolve os escolhidos —, com limiar de
+   df e número de termos como parâmetros.
+3. **O teto de candidatos sai.** O `LIMIT` interno de §6 é removido; a garantia de latência passa a vir
+   da seleção de termos, que corta antes do casamento e em ordem de raridade.
+4. **O padrão é limiar de 1% e 10 termos, sem teto.**
+
+**Por quê o teto sai, que é o achado desta etapa.** O `LIMIT` interrompe uma varredura em ordem de bloco,
+e os blocos estão em ordem de carga — que é por ano de acórdão. Medido numa consulta da amostra, com teto
+de 20.000: **19.990 dos 20.000 candidatos são de 2024**, contra 1 de 2022, 1 de 2023, 6 de 2025 e 2 de
+2026. O teto não amostra o corpus; ele o recorta, e não diz onde. A consequência aparece no recall, sobre
+120 teses sorteadas por `md5(chave_origem)`:
+
+| | candidatos | mediana | p95 | recall@20 | MRR | perdeu | ganhou | z |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| **sem teto**, limiar 5%, 10 termos — referência | 123.102 | 2,50 s | 5,09 s | **38,3%** | 0,110 | — | — | — |
+| **teto de 20.000**, limiar 5%, 10 termos | 20.000 | 0,42 s | 0,54 s | **16,7%** | 0,059 | 34 | 8 | **4,0** |
+| sem teto, **limiar 1%**, 10 termos | 21.675 | 0,23 s | 0,55 s | **35,8%** | 0,099 | 15 | 12 | 0,6 |
+
+As duas últimas linhas gastam o mesmo orçamento de candidatos — ~20 mil — e é aí que a comparação fica
+limpa: **cortar por raridade recupera mais que o dobro do que cortar por posição física (35,8% contra
+16,7%), e ainda é mais rápido** (0,23 s contra 0,42 s de mediana). O teto é a única diferença da grade que
+sobrevive com folga a um teste pareado de McNemar (z = 4,0 contra z = 0,6 do corte por raridade); das
+outras sete configurações medidas, só a de 4 termos chega ao limite de |z| = 2, e as demais estão dentro
+do ruído de uma amostra de 120.
+
+**Por quê a df é por versão de chunking, que é desvio de §4.** O esquema previa `lexema` como chave
+primária, supondo uma versão por vez. A etapa 8 existe para comparar dois alvos de chunk
+([D-019](#d-019)), e as duas versões convivem em `acordao_chunks`: a df de uma serviria de seleção de
+termos para a outra, e o sintoma seria nenhum — a busca responde, depressa, escolhendo os termos errados.
+Daí a migração 005 e a invariante nova em `./teiu verificar`, que compara `lexema_df.total_chunks` com a
+contagem de agora e falha quando a df envelhece.
+
+**Por quê a tabela, e não a estatística que o Postgres já mantém.** `pg_stats.most_common_elems` cobre os
+lexemas mais comuns, que são exatamente os que a seleção joga fora. O que ela precisa é do df dos
+**raros**, e disso o planner não guarda nada.
+
+**Três regras de borda da seleção, e nenhuma devolve vazio em silêncio.** Lexema com df zero não está no
+corpus: num `OR` não casa nada e não ranqueia nada, então sai da seleção e é reportado em vez de ocupar
+uma vaga. Consulta só de palavras comuns usa uma **banda em torno do termo mais raro** — os que tiverem
+até o dobro do df dele. E `lexema_df` vazia degrada para todos os termos, com aviso, porque sem df não há
+ordem de raridade; é o único caminho do módulo sem garantia de latência, e ele é barulhento de propósito.
+A reintrodução de termos do passo 6 de P-5 fica: quando a seleção não casa nada, a reserva volta do mais
+raro ao mais comum até casar.
+
+**A banda não estava no plano; ela é correção de um defeito que a grade inteira não pegou.** A regra
+anterior para "só palavras comuns" era usar *todos* os termos, e ela ressuscita o `OR` ingênuo de §2.3
+pela porta dos fundos. Achado num teste de fumaça com uma consulta escrita à mão — "responsabilidade
+solidária de empresa contratada por sobrepreço em obra pública" —, em que nenhum termo fica abaixo de 1%:
+o mais raro é `sobreprec` (1,79% do corpus) e o mais comum é `public` (41,3%), e levar os dois juntos dá
+**788 mil candidatos e 15,4 segundos**. Com a banda ficam `sobreprec` e `solid`, 53 mil candidatos, **0,59
+s** — e os resultados são visivelmente mais sobre o assunto.
+
+**O que isso diz sobre o conjunto de avaliação, e é o mais importante daqui:** **nenhuma das 120 teses da
+sondagem cai nesse caso no limiar de 1%** (só três caem, e no limiar de 0,5%). O gabarito é feito de
+**enunciados**, que são texto editorial denso e rico em termo raro; **a consulta que uma pessoa digita não
+é.** A grade da etapa 3 mediu recall e latência sobre um tipo de consulta que não é o do caso de uso de
+JUR02, e nenhuma das medições desta fase corrige isso sozinha. Fica como limite declarado do conjunto de
+avaliação — e explica, de passagem, o pior caso de 5,24 s da linha de limiar 0,5%, que são justamente as
+três teses que caíram na regra antiga.
+
+**Consequência.** A perna lexical fica **11× mais rápida que a referência sem custo de recall que a
+amostra consiga distinguir** — mediana de 0,23 s contra 2,50 s, recall@20 de 35,8% contra 38,3%,
+z = 0,6. `lexema_df` tem 1.235.169 lexemas sobre 1.224.449 chunks, ocupa 123 MB e é recalculada em 45 s.
+Apenas **4 lexemas aparecem em 100% dos chunks** — `acorda`, `seca`, `tcu`, `trech` —, e não sete como a
+amostra de 3% de §2.3 sugeria: `sessa`, `process` e `rel` param a alguns milhares do total. 573.646
+lexemas aparecem num chunk só.
+
+**O gatilho de contingência de P-5 não disparou, e a folga é pequena.** A regra era: se a seleção por
+raridade não puser a perna lexical abaixo de 300 ms no p95, troca-se por uma extensão de BM25 real. Ela
+põe — a configuração de limiar 0,5% fecha em **0,29 s de p95** —, mas ao custo de 5 pontos de recall@20
+(30,8% contra 35,8%). O padrão escolhido fica em **0,55 s de p95** e gasta esses 250 ms para não gastar os
+5 pontos, porque recall é a moeda desta fase e a etapa 4 é a régua. **Se a API exigir p95 abaixo de 300 ms, a troca já está
+medida e é uma linha de configuração**; o BM25 continua sendo o plano que compra as duas coisas ao mesmo
+tempo, e continua não tendo sido preciso.
+
+**Uma medição que não fecha, e fica declarada.** A linha "8 termos mais raros, sem limiar" da sondagem de
+§2.4 — que era a configuração daquela tabela — dá **40,8% de recall@20** aqui, contra os **56,7%** que
+§2.4 relatou. É a melhor linha desta grade, o que é coerente, mas está 16 pontos abaixo do que a sondagem
+de 60 consultas tinha visto. As duas amostras são diferentes e a de §2.4 usava uma `lexema_df` amostrada
+em 3% dos chunks, que ordena a raridade pior. Não se resolve aqui: **a etapa 4 mede as 2.423 teses**, e é
+ela que confirma ou corrige o número da fase.

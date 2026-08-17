@@ -4,10 +4,67 @@
 > Detalhe de fase concluída vive no plano da fase, não aqui.
 > Histórico de levas anteriores a "Onde parou": `git log`, [DECISOES.md](DECISOES.md).
 
-**Última atualização:** 2026-08-16 20:55
-**Commit:** 1f1bc8b — Fase 2 etapa 2: gold de trecho localizado
+**Última atualização:** 2026-08-16 22:40
+**Commit:** (esta leva) — Fase 2 etapa 3: perna lexical por raridade, teto descartado
 
 ## Onde parou
+
+**Etapa 3 da Fase 2 concluída** — a perna lexical existe e é medida. Módulos
+[`src/teiu/busca_lexical.py`](../src/teiu/busca_lexical.py) e
+[`src/teiu/metricas.py`](../src/teiu/metricas.py), migração
+[`005_lexema_df_versao.sql`](../migrations/005_lexema_df_versao.sql), e os comandos `./teiu lexemas`,
+`./teiu buscar` e `./teiu avaliacao teto`. A decisão está em [D-030](DECISOES.md), e os números em
+[§18 do plano da fase](plano-fase-2.md).
+
+**O teto de candidatos de §2.4 foi descartado, e é o achado da etapa.** Ele não limita um ranqueamento:
+ele recorta o corpus, por ano, sem dizer. O `LIMIT` interrompe uma varredura em ordem de bloco, e os
+blocos estão em ordem de carga.
+
+| Com teto de 20.000, de onde vêm os candidatos | |
+|---|---:|
+| 2022 · 2023 | 1 · 1 |
+| **2024** | **19.990** |
+| 2025 · 2026 | 6 · 2 |
+
+A comparação limpa é ao mesmo orçamento de candidatos — ~20 mil —, sobre 120 teses sorteadas:
+
+| Como se corta | mediana | p95 | recall@20 | McNemar |
+|---|---:|---:|---:|---:|
+| Sem cortar (limiar 5%, 10 termos) — referência | 2,50 s | 5,09 s | **38,3%** | — |
+| **Teto de 20.000** — corte por posição física | 0,42 s | 0,54 s | **16,7%** | **z = 4,0** |
+| **Limiar de 1%** — corte por raridade | **0,23 s** | 0,55 s | **35,8%** | z = 0,6 |
+
+**Cortar por raridade recupera mais que o dobro do que cortar por posição física, e ainda é mais rápido.**
+Fora a linha do teto, as nove configurações da grade caem todas entre 29% e 41% de recall@20 e só a mais
+estreita delas (4 termos) chega ao limite de |z| = 2 contra a referência; o que as separa por uma ordem de
+grandeza é a latência. Daí o padrão: **limiar de 1%, 10 termos, sem teto** — mediana 11× menor, recall
+parado dentro do ruído.
+
+A `lexema_df` foi preenchida por `ts_stat`: **1.235.169 lexemas** sobre 1.224.449 chunks, 123 MB, 45 s de
+recálculo, e ela agora é **por versão de chunking** — desvio de §4 do plano, porque a etapa 8 vai ter duas
+versões convivendo e a df de uma escolheria os termos da outra em silêncio.
+
+Uma correção de §2.3 e um dado novo, os dois de graça: **só 4 lexemas estão em 100% dos chunks**
+(`acorda`, `seca`, `tcu`, `trech`), não sete — a amostra de 3% arredondava `sessa`, `process` e `rel`,
+que param a alguns milhares do total. E **46% da tabela é hapax**: 573.646 lexemas aparecem num chunk só,
+que é o material que a seleção por raridade existe para achar.
+
+**O que não fecha, e está declarado:** a configuração da sondagem de §2.4 (8 termos, sem limiar) dá 40,8%
+de recall@20 aqui, contra os 56,7% relatados lá. É a melhor linha da grade, mas 16 pontos abaixo. A
+etapa 4 mede as 2.423 teses e decide — é literalmente o que ela existe para fazer.
+
+**E um defeito que a grade inteira não pegou**, achado num teste de fumaça com uma consulta escrita à mão:
+quando *nenhum* termo passa no limiar, a regra antiga usava todos, e isso ressuscita o `OR` ingênuo de
+§2.3 — 788 mil candidatos, **15,4 segundos**. A regra passou a ser uma banda em torno do termo mais raro
+(0,59 s, e resultados mais sobre o assunto). O que interessa não é o conserto, é o motivo de ele ter
+passado: **nenhuma das 120 teses da sondagem cai nesse caso, porque o gabarito é feito de enunciados —
+texto editorial denso, rico em termo raro — e a consulta que uma pessoa digita não é.**
+
+Testes: **86 passando** (59 mais 27 novos). `./teiu verificar` ganhou a invariante de atualidade da
+`lexema_df` — df velha responde depressa e escolhe os termos errados, sem sintoma — e as **treze** passam
+na varredura completa. O corpus não foi tocado.
+
+## Onde parou (leva anterior, 2026-08-16 20:55)
 
 **Etapa 2 da Fase 2 concluída** — o gold de trecho (P-8). Módulo [`src/teiu/gold.py`](../src/teiu/gold.py)
 e o comando `./teiu avaliacao gold`, que agora também fecha o `avaliacao carregar`. A decisão está em
@@ -146,14 +203,14 @@ plano de desenvolvimento ganhou caixas de progresso por fase.
 
 - ~~Etapa 1 — migração `004_busca.sql` e carga da Jurisprudência Selecionada~~ — concluída em 2026-08-16.
 - ~~Etapa 2 — localização do gold de trecho (P-8)~~ — concluída em 2026-08-16, 99,88% localizadas.
-- **Etapa 3 — `lexema_df` e seleção por raridade** (P-5 de [plano-fase-2.md](plano-fase-2.md)): tabela
-  preenchida por `ts_stat` sobre `acordao_chunks` e recalculada ao fim do `chunkar`; seleção de termos
-  como função pura (limiar de df, K mais raros); teto de candidatos antes do ranqueamento. A latência já
-  está medida em §2.4 (0,28 s de mediana, 0,45 s de pior caso) — o que falta medir é **o efeito do teto
-  sobre o recall**, porque ele corta em ordem física, não em ordem de relevância.
-- Depois, a **etapa 4, que é a régua da fase**: recall@20 lexical puro sobre as 2.423 teses, para confirmar
-  ou corrigir os 57% ± 6 de §2.4. Agora ela pode medir **os dois níveis** — acórdão e trecho —, porque o
-  gold de trecho existe. Nenhuma das duas depende de decisão em aberto.
+- ~~Etapa 3 — `lexema_df` e seleção por raridade~~ — concluída em 2026-08-16; o teto foi descartado
+  ([D-030](DECISOES.md)).
+- **Etapa 4, que é a régua da fase**: `./teiu avaliar --so-lexical` sobre as **2.423 teses**, para
+  confirmar ou corrigir os 57% ± 6 de §2.4 — que a sondagem de 120 consultas da etapa 3 já põe em dúvida
+  (40,8% na configuração daquela tabela). Ela mede **os dois níveis**, acórdão e trecho, porque o gold
+  existe, e com os cortes obrigatórios de §11: por colegiado, por seção do gold e por tamanho do acórdão.
+  A perna lexical, as métricas e a amostragem determinística já estão prontas; o que falta é rodar sobre
+  o conjunto inteiro e escrever o relatório. Não depende de decisão em aberto.
 - Só então embedding e índice no corpus inteiro (~1 h 50 min), fusão, e as voltas de comparação de 3 horas
   que fecham a dimensão do vetor, o alvo de chunk e o prefixo.
 
@@ -188,6 +245,21 @@ plano de desenvolvimento ganhou caixas de progresso por fase.
   gabarito, e o nome real está no acórdão que o corpus carrega. Não muda nada na Fase 2, mas é dado novo
   para a decisão de LGPD que bloqueia a Fase 3: a busca vai recuperar o nome que o próprio TCU escolheu
   omitir na versão editorial.
+- **O p95 da perna lexical é 0,55 s, acima dos 300 ms que P-5 pôs como gatilho de contingência.** O
+  gatilho **não disparou** — ele dizia "se a seleção por raridade não conseguir", e ela consegue: limiar
+  de 0,5% fecha em 0,29 s de p95. O padrão gasta esses 250 ms para não gastar os 5 pontos de recall@20
+  que separam as duas configurações ([D-030](DECISOES.md)). Se a API precisar do p95 abaixo de 300 ms, a
+  troca é uma linha e já está medida; o BM25 continua sendo o plano que compra as duas coisas.
+- **O conjunto de avaliação é feito de enunciados, e enunciado não é consulta de gente.** Ele é texto
+  editorial denso, com muito termo raro; a consulta digitada tem poucos, e cai em caminhos da seleção que
+  as 120 teses da sondagem nunca exercitaram — foi assim que um caminho de 15,4 s passou pela grade
+  inteira sem aparecer ([D-030](DECISOES.md)). Recall medido neste gabarito continua valendo como régua
+  de comparação entre configurações; **como previsão do que JUR02 vai entregar a um usuário, não.**
+  Nenhuma medição desta fase corrige isso: exigiria consultas escritas por gente, com julgamento humano.
+- **A sondagem de §2.4 não se reproduz: 40,8% de recall@20 contra os 56,7% relatados**, na mesma
+  configuração (8 termos mais raros, sem limiar). Amostras diferentes — 120 teses contra 60 — e a de §2.4
+  usava uma `lexema_df` amostrada em 3% dos chunks, que ordena a raridade pior. **A etapa 4 decide**, e é
+  o número que a fase inteira usa de régua; até lá, tratar os 57% como não confirmados.
 - **A numeração D-028…D-038 que o plano da Fase 2 pré-alocou para P-1…P-11 não vale.** A ordem de execução
   de §15 não é a ordem das propostas — P-9 foi a primeira a ser implementada e virou D-028. O preâmbulo de
   §3 do plano foi corrigido e as setas `(→ D-0NN)` saíram dos títulos; o número passa a ser atribuído no

@@ -48,6 +48,9 @@ Os demais comandos:
 | `./teiu medir` | relatório de medição |
 | `./teiu avaliacao carregar` | baixa a Jurisprudência Selecionada, casa com o corpus e localiza o gold — o gabarito da Fase 2 ([D-028](docs/DECISOES.md)) |
 | `./teiu avaliacao gold` | só a localização do trecho de ouro de cada tese ([D-029](docs/DECISOES.md)) |
+| `./teiu avaliacao teto` | mede como limitar os candidatos da perna lexical ([D-030](docs/DECISOES.md)) |
+| `./teiu lexemas [--recalcular]` | frequência de documento por lexema, que alimenta a seleção de termos |
+| `./teiu buscar "texto"` | busca lexical pela linha de comando — sem fusão e sem filtros, ainda |
 
 A atualização automática está **suspensa por decisão** ([D-026](docs/DECISOES.md)): o corpus está congelado
 na publicação do TCU de 14/08/2026 e `./teiu atualizar` roda sob demanda. Para retomar o ciclo diário, sem
@@ -90,6 +93,10 @@ src/teiu/
   atualizacao.py  política de atualização diária e trava de execução
   verificacao.py  conferência das invariantes do corpus
   medicao.py      relatório de medição
+  avaliacao.py    carga do gabarito da Fase 2 (Jurisprudência Selecionada)
+  gold.py         localização do trecho de ouro de cada tese
+  busca_lexical.py  seleção de termos por raridade e a busca full-text
+  metricas.py     recall, MRR, percentis — funções puras
   cli.py          linha de comando
 ```
 

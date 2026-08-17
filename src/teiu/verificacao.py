@@ -11,6 +11,11 @@ uma faixa de ouro é uma afirmação sobre offsets de seção, e se a fatia não
 literalmente o que o TCU selecionou, toda medição de recall de trecho mede outra
 coisa. Elas não dependem da versão de chunking — o gold vive em offsets de seção
 justamente para sobreviver a rechunkagem.
+
+A etapa 3 acrescentou a atualidade da `lexema_df` (P-5), que é de outra natureza:
+não é uma invariante de rastreabilidade, é o único sintoma de uma falha que de
+resto seria silenciosa — busca que responde bem depressa, escolhendo os termos
+errados porque a frequência que ela consultou é de um corpus que não existe mais.
 """
 
 from __future__ import annotations
@@ -137,6 +142,32 @@ CHECAGENS = [
           JOIN jurisprudencia_selecionada js ON js.id = g.tese_id
          WHERE strpos(js.excerto,
                       substr(s.texto, g.char_inicio + 1, g.char_fim - g.char_inicio)) = 0
+        """,
+    ),
+    Checagem(
+        "lexema_df atual",
+        "a df tem que ter sido calculada sobre a contagem de chunks de agora",
+        # §13, invariante 3. Uma df velha não quebra a busca: ela responde, com
+        # números de outro corpus — a seleção por raridade de P-5 escolhe termos
+        # errados e ninguém percebe. Por isso a checagem é sobre a contagem que a
+        # tabela diz ter usado, e não sobre a existência das linhas.
+        #
+        # Devolve 1, não a tabela inteira: "a df está velha" é um fato só. E não
+        # cobra df de uma versão de chunking que não tem chunk nenhum — é o caso
+        # das versões experimentais que a etapa 8 vai criar e descartar.
+        """
+        SELECT CASE
+          WHEN (SELECT count(*) FROM acordao_chunks
+                 WHERE versao_pipeline = %(versao)s) = 0 THEN 0
+          WHEN NOT EXISTS (SELECT 1 FROM lexema_df
+                            WHERE versao_pipeline = %(versao)s) THEN 1
+          WHEN EXISTS (SELECT 1 FROM lexema_df
+                        WHERE versao_pipeline = %(versao)s
+                          AND total_chunks <> (SELECT count(*) FROM acordao_chunks
+                                                WHERE versao_pipeline = %(versao)s))
+               THEN 1
+          ELSE 0
+        END
         """,
     ),
     Checagem(

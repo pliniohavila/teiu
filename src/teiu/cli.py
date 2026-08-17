@@ -10,6 +10,9 @@
   python -m teiu medir
   python -m teiu avaliacao carregar     # gabarito da Fase 2
   python -m teiu avaliacao gold         # localiza o trecho de ouro (P-8)
+  python -m teiu avaliacao teto         # o efeito do teto sobre o recall
+  python -m teiu lexemas --recalcular   # frequência de documento por lexema
+  python -m teiu buscar "texto"         # perna lexical (P-5)
 """
 
 from __future__ import annotations
@@ -18,8 +21,9 @@ import argparse
 import sys
 from datetime import date, datetime
 
-from . import (atualizacao, avaliacao, chunking, config, db, download, gold,
-               indexacao, ingestao, manifesto, medicao, verificacao)
+from . import (atualizacao, avaliacao, busca_lexical, chunking, config, db,
+               download, gold, indexacao, ingestao, manifesto, medicao,
+               verificacao)
 
 
 # ---------------------------------------------------------------- utilidades
@@ -92,10 +96,20 @@ def _carregar(conn, arquivo, forcar_download: bool, carregador=None):
 def _chunkar(args, ano: int | None = None, silencioso: bool = False) -> indexacao.Resultado:
     versao = _versao_de(args)
     with db.conectar() as conn:
-        return indexacao.chunkar_pendentes(
+        resultado = indexacao.chunkar_pendentes(
             conn, versao, ano=ano, alvo=args.alvo, minimo=args.minimo,
             maximo=args.maximo, sobrepor=args.sobrepor, silencioso=silencioso,
         )
+        # A df é função do conteúdo dos chunks (P-5), e acabou de mudar. Deixar
+        # para depois é deixar a seleção de termos respondendo com números de
+        # outro corpus — sem sintoma, que é o modo de falha desta fase (§13).
+        if resultado.chunks:
+            if not silencioso:
+                print("    recalculando lexema_df...", flush=True)
+            df = busca_lexical.recalcular_df(conn, versao)
+            if not silencioso:
+                print(f"    {df.lexemas:,} lexemas em {df.segundos:,.0f}s")
+    return resultado
 
 
 def _salvar_relatorio(texto: str, nome: str) -> None:
@@ -368,6 +382,135 @@ def cmd_avaliacao_gold(args) -> int:
     return 0
 
 
+def cmd_lexemas(args) -> int:
+    """Mostra — e opcionalmente recalcula — a frequência de documento (P-5)."""
+    versao = _versao_de(args)
+    with db.conectar() as conn:
+        if args.recalcular:
+            print(f"Recalculando lexema_df da versão {versao} — "
+                  "ts_stat sobre os chunks, cerca de um minuto.", flush=True)
+            with atualizacao.trava_exclusiva(conn):
+                df = busca_lexical.recalcular_df(conn, versao)
+            print(f"  {df.lexemas:,} lexemas distintos sobre {df.total_chunks:,} "
+                  f"chunks em {df.segundos:,.0f}s\n")
+        texto = busca_lexical.relatorio_df(
+            busca_lexical.estatisticas_df(conn, versao, args.limiar)
+        )
+    print(texto)
+    return 0
+
+
+def cmd_buscar(args) -> int:
+    """A perna lexical pela linha de comando. Sem fusão e sem filtros — eles são
+    das etapas 7 e 9; aqui é P-5 sozinho, que é o que existe hoje."""
+    versao = _versao_de(args)
+    with db.conectar() as conn:
+        busca = busca_lexical.buscar(
+            conn, args.consulta, versao=versao, teto=args.teto or None, k=args.k,
+            limiar=args.limiar, quantos_termos=args.termos, com_texto=True,
+        )
+        with conn.cursor() as cur:
+            cur.execute(
+                "SELECT id, num_acordao, ano_acordao, colegiado FROM acordaos"
+                " WHERE id = ANY(%s)",
+                ([t.acordao_id for t in busca.trechos],),
+            )
+            acordaos = {linha[0]: linha[1:] for linha in cur.fetchall()}
+        total = busca_lexical.total_chunks_da_df(conn, versao)
+
+    selecao = busca.selecao
+    if selecao.df_ausente:
+        print("!! lexema_df vazia para esta versão: sem seleção por raridade.")
+        print("   Rode `./teiu lexemas --recalcular`.\n")
+    if selecao.so_comuns:
+        print("!! nenhum termo abaixo do limiar; usados os menos comuns.\n")
+    print("Termos escolhidos (lexema · chunks em que aparece)")
+    for termo in selecao.escolhidos:
+        print(f"  {termo.lexema:<24} {termo.ndoc:>10,}  {termo.fracao(total):>6.2%}")
+    if selecao.reserva:
+        print(f"  reserva: {', '.join(t.lexema for t in selecao.reserva)}")
+    if selecao.ausentes:
+        print(f"  fora do corpus: {', '.join(t.lexema for t in selecao.ausentes)}")
+
+    print(f"\n{len(busca.trechos)} trechos de {len(busca.acordaos)} acórdãos "
+          f"em {busca.segundos:,.2f}s "
+          f"({busca.candidatos:,} candidatos{' — NO TETO' if busca.no_teto else ''}"
+          f"{f', {busca.tentativas} tentativas' if busca.tentativas > 1 else ''})\n")
+
+    for posicao, trecho in enumerate(busca.trechos, start=1):
+        num, ano, colegiado = acordaos.get(trecho.acordao_id, ("?", "?", "?"))
+        corpo = " ".join((trecho.texto or "").split())
+        # Os offsets vão na linha do cabeçalho porque é o que JUR07 cita: não é
+        # "veio deste acórdão", é "está exatamente aqui dentro desta seção".
+        print(f"{posicao:>3}. {trecho.escore:.4f}  Acórdão {num}/{ano} "
+              f"{colegiado} · {trecho.secao} "
+              f"[{trecho.char_inicio}:{trecho.char_fim}]")
+        print(f"     {corpo[:220]}{'…' if len(corpo) > 220 else ''}")
+    return 0
+
+
+def _configuracao(texto: str) -> busca_lexical.Configuracao:
+    """`teto:limiar:termos` — `0` ou `-` no teto quer dizer sem teto."""
+    partes = (texto.split(":") + ["", "", ""])[:3]
+    teto = None if partes[0] in ("", "0", "-", "sem") else int(partes[0])
+    return busca_lexical.Configuracao(
+        teto=teto,
+        limiar=float(partes[1]) if partes[1] else busca_lexical.LIMIAR_DF,
+        termos=int(partes[2]) if partes[2] else busca_lexical.TERMOS,
+    )
+
+
+def cmd_avaliacao_teto(args) -> int:
+    """Etapa 3 de §15: como limitar o conjunto de candidatos da perna lexical.
+
+    A latência do teto já estava medida em §2.4 (0,28 s de mediana contra
+    13,72 s de pior caso sem teto). O que faltava é o preço: o teto corta em
+    ordem física, e nada garante que os melhores candidatos estivessem nos
+    primeiros N. A sondagem compara o teto com a alternativa que corta em ordem
+    de raridade — limiar de df e número de termos.
+    """
+    versao = _versao_de(args)
+    configuracoes = ([_configuracao(t) for t in args.configuracoes.split(",")]
+                     if args.configuracoes else list(busca_lexical.GRADE))
+    with db.conectar() as conn:
+        casos = busca_lexical.amostra(conn, args.amostra, args.ano_inicial)
+        if not casos:
+            print("erro: nenhuma tese com gold no recorte — rode "
+                  "`./teiu avaliacao carregar`", file=sys.stderr)
+            return 1
+        if not busca_lexical.total_chunks_da_df(conn, versao):
+            print("erro: lexema_df vazia para esta versão — rode "
+                  "`./teiu lexemas --recalcular`", file=sys.stderr)
+            return 1
+
+        print(f"{len(casos)} consultas × {len(configuracoes)} configurações, "
+              f"versão {versao}\n", flush=True)
+        rodadas = busca_lexical.sondar(
+            conn, casos, configuracoes, versao, k=args.k,
+            profundidade=args.profundidade,
+        )
+        # O diagnóstico do teto: uma consulta qualquer da amostra, mostrando de
+        # onde vieram os candidatos que ele deixou passar.
+        com_teto = next((c for c in configuracoes if c.teto), None)
+        anos: list[tuple] = []
+        if com_teto is not None:
+            exemplo = busca_lexical.buscar(
+                conn, casos[0].enunciado, versao=versao, teto=com_teto.teto,
+                k=1, limiar=com_teto.limiar, quantos_termos=com_teto.termos,
+            )
+            anos = busca_lexical.anos_dos_candidatos(
+                conn, exemplo.tsquery, versao, com_teto.teto
+            )
+        texto = busca_lexical.relatorio_sondagem(
+            conn, rodadas, casos, versao, k=args.k,
+            profundidade=args.profundidade, ano_inicial=args.ano_inicial,
+            anos=anos,
+        )
+    print(texto)
+    _salvar_relatorio(texto, "fase2-teto")
+    return 0
+
+
 # --------------------------------------------------------------------- parser
 
 def _opcoes_de_chunking(p) -> None:
@@ -439,6 +582,36 @@ def main(argv: list[str] | None = None) -> int:
     q.add_argument("--ano-inicial", type=int, default=None)
     _opcoes_de_chunking(q)
     q.set_defaults(func=cmd_avaliacao_gold)
+
+    q = sub_aval.add_parser("teto",
+                            help="mede o efeito do teto de candidatos no recall")
+    q.add_argument("--ano-inicial", type=int, default=None)
+    q.add_argument("--amostra", type=int, default=120,
+                   help="quantas teses sortear (padrão: 120)")
+    q.add_argument("--configuracoes", default=None,
+                   help="'teto:limiar:termos' separadas por vírgula; a primeira é "
+                        "a referência. Padrão: a grade de busca_lexical.GRADE")
+    q.add_argument("--k", type=int, default=busca_lexical.K)
+    q.add_argument("--profundidade", type=int, default=busca_lexical.PROFUNDIDADE)
+    _opcoes_de_chunking(q)
+    q.set_defaults(func=cmd_avaliacao_teto)
+
+    p = sub.add_parser("lexemas", help="frequência de documento por lexema (P-5)")
+    p.add_argument("--recalcular", action="store_true",
+                   help="reescreve a tabela a partir de ts_stat sobre os chunks")
+    p.add_argument("--limiar", type=float, default=busca_lexical.LIMIAR_DF)
+    _opcoes_de_chunking(p)
+    p.set_defaults(func=cmd_lexemas)
+
+    p = sub.add_parser("buscar", help="busca lexical pela linha de comando (P-5)")
+    p.add_argument("consulta")
+    p.add_argument("--k", type=int, default=busca_lexical.K)
+    p.add_argument("--teto", type=int, default=busca_lexical.TETO,
+                   help="teto de candidatos; 0 desliga, que é o padrão (D-030)")
+    p.add_argument("--limiar", type=float, default=busca_lexical.LIMIAR_DF)
+    p.add_argument("--termos", type=int, default=busca_lexical.TERMOS)
+    _opcoes_de_chunking(p)
+    p.set_defaults(func=cmd_buscar)
 
     args = parser.parse_args(argv)
     return args.func(args)
