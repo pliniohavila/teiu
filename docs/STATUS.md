@@ -4,10 +4,57 @@
 > Detalhe de fase concluída vive no plano da fase, não aqui.
 > Histórico de levas anteriores a "Onde parou": `git log`, [DECISOES.md](DECISOES.md).
 
-**Última atualização:** 2026-08-17 17:20
-**Commit:** 242ac4e — Fase 2 etapa 4: a régua da fase, medida sobre as 2.423 teses
+**Última atualização:** 2026-08-17 18:25
+**Commit:** (esta leva) — Fase 2 etapa 5: o serviço de embedding, medido no projeto
 
 ## Onde parou
+
+**Etapa 5 da Fase 2 concluída — o serviço de embedding existe, e a GPU entrou no projeto.** Módulo
+[`src/teiu/embedding.py`](../src/teiu/embedding.py), `requirements-ml.txt` e o comando
+`./teiu embedding aferir`. A decisão está em [D-032](DECISOES.md), e os números em
+[§18 do plano da fase](plano-fase-2.md).
+
+**§2.8 se reproduz dentro do projeto**, sobre 2.000 chunks reais do corpus:
+
+| | taxa | recorte de P-3 (1.195.698 chunks) | pico de VRAM |
+|---|---:|---:|---:|
+| **`cuda` fp16** | **258,5 /s** | **1 h 17 min** | 389 MB |
+| `cuda` fp32 | 85,1 /s | 3 h 54 min | 754 MB |
+| `cpu` fp32 | 11,5 /s | 28 h 51 min | — |
+
+A sondagem tinha medido 251 /s e projetado 1 h 19 min. **O que não se reproduziu foi o ganho da placa**, e
+para menos: a CPU deste ambiente faz 11,5 chunks/s, não 9,32, então são **22,5× e não 27×**. A conclusão
+não muda de lado.
+
+**O achado da etapa está na truncagem, e ele desinflama o risco nº 1 da fase.** 40,3% dos chunks do
+recorte passam de 512 tokens — confirma os 38,3% de §2.5 —, mas **só 4,4% dos tokens ficam além do corte**.
+São duas medidas diferentes, e a segunda nunca tinha sido feita: a mediana estoura o limite por poucos
+tokens, não por centenas. **A assimetria entre as duas pernas é de 4% do material, não de 40%.** O alvo de
+chunk de [D-019](DECISOES.md) continua na pauta da etapa 8, agora sabendo que o teto do ganho é pequeno.
+
+**A meia precisão é ainda mais inofensiva do que a sondagem dizia**: cosseno mínimo de **0,99999974**
+contra os 0,999757 de §2.8, e 99,8% dos dez vizinhos coincidindo. **E o teste de regressão ganhou um
+segundo teste, que confere o pressuposto dele** — um teste de igualdade não avisa quando passa a comparar
+duas coisas idênticas: se `.half()` deixasse de pegar numa versão futura do `sentence-transformers`, a
+comparação viraria `fp32` contra `fp32` e passaria com folga sem medir nada. O teste novo lê o `dtype` dos
+pesos carregados.
+
+**Duas coisas que a rodada obrigou a descobrir, e as duas são armadilha de instalação.** A primeira
+tentativa **instalou limpa e não enxergou a placa**: `--extra-index-url` com `torch>=2.4` faz o pip
+preferir o PyPI, que publica torch compilado para CUDA 13, e o driver desta máquina fala CUDA 12.6 — o
+sintoma foi `torch.cuda.is_available()` falso dentro de um `UserWarning`. A versão ficou presa a
+`torch==2.13.0+cu126`. E a instalação pesa **6,4 GB**, não os ~3,5 GB estimados, mais 977 MB de pesos em
+cache.
+
+Duas invariantes que a etapa 6 vai usar: duas passadas do mesmo texto dão cosseno **1,00000000** (é o que
+autoriza retomar uma rodada por anti-junção, inclusive em outro dispositivo), e o prefixo de tarefa de P-2
+move o vetor em **0,0081** — pouco para o olho, e dezenas de milhares de vezes o que a meia precisão move.
+
+Testes: **140 passando** (106 mais 34 novos), sendo três que exigem a placa e se pulam sozinhos sem ela.
+Nada foi escrito no banco: embeddar o corpus é a etapa 6. `./teiu verificar` não ganhou invariante — as
+três de §13 são das etapas 6 e 10.
+
+## Onde parou (leva anterior, 2026-08-17 17:20)
 
 **Etapa 4 da Fase 2 concluída — a régua da fase existe e é 39,7%.** Módulo
 [`src/teiu/avaliar.py`](../src/teiu/avaliar.py), `ndcg` em [`metricas.py`](../src/teiu/metricas.py) e o
@@ -260,14 +307,18 @@ plano de desenvolvimento ganhou caixas de progresso por fase.
   ([D-030](DECISOES.md)).
 - ~~Etapa 4 — a régua da fase, `./teiu avaliar --so-lexical` sobre as 2.423 teses~~ — concluída em
   2026-08-17: **39,7%**, e os 57% de §2.4 saíram ([D-031](DECISOES.md)).
-- **Etapa 5 — o serviço de embedding** (P-2, P-11): interface isolada, prefixo de tarefa dentro do
-  serviço, GPU em `fp16` com CPU de reserva, e o teste de regressão `fp16` × `fp32` (cosseno > 0,999,
-  ≥95% de sobreposição no top-10). É onde entra o `requirements-ml.txt` com a compilação CUDA do PyTorch —
-  ~3,5 GB de dependência, contra ~800 MB da de CPU. Não depende de decisão em aberto.
-- Depois: embedding e índice no corpus inteiro (~1 h 50 min), fusão medida contra os 39,7%, e as voltas
-  de comparação de 3 horas que fecham a dimensão do vetor, o alvo de chunk e o prefixo. **A etapa 7 tem
-  alvo numérico agora**, e ele não é recall@20: com 73% dos acórdãos certos já dentro do conjunto
-  recuperado, o que a fusão precisa mostrar é MRR e nDCG@10 — 0,137 e 0,163 são os números a bater.
+- ~~Etapa 5 — o serviço de embedding (P-2, P-11)~~ — concluída em 2026-08-17: **258,5 chunks/s** e
+  `fp16` conferido ([D-032](DECISOES.md)).
+- **Etapa 6 — embedding e índice, 384 dimensões, corpus inteiro.** `./teiu embeddar` (gravação por `COPY`,
+  retomável por anti-junção, lista fechada antes da primeira escrita por [D-025](DECISOES.md), trava de
+  [D-024](DECISOES.md), `SIGINT` que termina o lote corrente) e `./teiu indexar` (HNSW com
+  `maintenance_work_mem` elevado na sessão). São **1 h 17 min** de placa mais 10–30 min de índice, e o que
+  a etapa entrega é o recall da perna vetorial pura sobre as mesmas 2.423 teses. Não depende de decisão em
+  aberto; o serviço que ela consome já existe e está medido.
+- Depois: fusão medida contra os 39,7%, e as voltas de comparação de 3 horas que fecham a dimensão do
+  vetor, o alvo de chunk e o prefixo. **A etapa 7 tem alvo numérico**, e ele não é recall@20: com 73% dos
+  acórdãos certos já dentro do conjunto recuperado, o que a fusão precisa mostrar é MRR e nDCG@10 — 0,137
+  e 0,163 são os números a bater.
 
 ## Pendências abertas
 
@@ -280,10 +331,13 @@ plano de desenvolvimento ganhou caixas de progresso por fase.
   ([plano-fase-2.md §2.5](plano-fase-2.md)): **3,81 caracteres por token**, 484 tokens por chunk, e
   9,32 chunks/s em CPU com modelo de 384 dimensões. A estimativa antiga de 3,5 estava 8% baixa. A caixa da
   Fase 0 continua marcada como estava; não mexi na marcação de fase fechada.
-- **38,3% dos chunks passam de 512 tokens** e serão truncados pelo modelo de embedding. O texto além do
-  corte continua visível para a perna lexical e some para a vetorial — assimetria que a fusão herdaria sem
-  reportar. Tratada em [plano-fase-2.md §2.5](plano-fase-2.md) e no risco correspondente; é o que põe o
-  alvo de chunk de [D-019](DECISOES.md) de volta em discussão.
+- **40,3% dos chunks passam de 512 tokens e são truncados pelo modelo — mas isso custa 4,4% dos tokens**,
+  medido na etapa 5 ([D-032](DECISOES.md)). O texto além do corte continua visível para a perna lexical e
+  some para a vetorial, e a fusão herdaria a assimetria sem reportar. **O que mudou é o tamanho dela**: a
+  mediana estoura o limite por poucos tokens, não por centenas. Continua sendo o argumento para a etapa 8
+  medir um alvo de chunk menor — agora sabendo que o teto do ganho é pequeno. (Os 38,3% de
+  [§2.5](plano-fase-2.md) eram sobre 256 chunks do corpus inteiro; 39,6% com `QUORUM`, 40,3% no recorte de
+  P-3, sobre 2.000.)
 - **A Fase 5 contava com a súmula como âncora de `consolidado`, e nenhuma das 2.423 teses do recorte traz
   `NUMSUMULA`** — confirmado na carga de 16/08 sobre o arquivo inteiro: as 230 teses com súmula são todas
   anteriores a 2022. Cinco do recorte trazem `PARADIGMATICO = 'SUMULA'`, o que é pista e não vínculo. O
@@ -343,13 +397,19 @@ plano de desenvolvimento ganhou caixas de progresso por fase.
   está no disco nativo do Linux a 4,0 GB/s, e o Docker no Windows rodaria dentro do WSL de qualquer forma.
   Migrar custaria o `./teiu`, o `cron` e os caminhos de arquivo, em troca de nada que tenha sobrevivido à
   medição.
-- **A GPU não está configurada no projeto** — foi medida num ambiente descartável. Entrar de verdade é
-  `requirements-ml.txt` com o `--index-url` da compilação CUDA do PyTorch (~3,5 GB contra ~800 MB da de
-  CPU), na etapa 5 da fase. Nada precisa ser instalado no Windows: o driver e as bibliotecas já estão lá,
-  e o WSL2 já os expõe.
-- **[D-003](DECISOES.md) diz "rodando local, em CPU", e essa parte da frase está errada** desde a medição
-  de hoje. A decisão de fundo (modelo aberto, local, sem rede no caminho da busca) continua inteira. Fica
-  para D-038 registrar a correção, em vez de reescrever D-003 — o arquivo é append-only.
+- ~~A GPU não está configurada no projeto~~ — resolvido em 2026-08-17 ([D-032](DECISOES.md)):
+  `requirements-ml.txt` versionado, `torch==2.13.0+cu126`, e `./teiu embedding aferir` medindo a placa pelo
+  virtualenv do projeto. **Custou 6,4 GB de dependência**, não os ~3,5 GB estimados, mais 977 MB de pesos
+  em cache. Nada precisou ser instalado no Windows.
+- **A instalação com CUDA tem uma armadilha silenciosa, e ela está documentada no topo do
+  `requirements-ml.txt`**: com `--extra-index-url` e um intervalo de versão, o pip prefere o PyPI — que
+  publica torch compilado para CUDA 13 — e o driver desta máquina fala CUDA 12.6. Instala limpo, roda, e
+  responde `torch.cuda.is_available() == False` dentro de um `UserWarning`. Por isso a versão está presa.
+  Quem for instalar numa máquina com driver mais novo (ou sem placa) precisa mexer nessas duas linhas.
+- ~~[D-003](DECISOES.md) diz "rodando local, em CPU", e essa parte da frase está errada~~ — corrigido em
+  2026-08-17 por [D-032](DECISOES.md), que registra a correção sem reescrever D-003 (o arquivo é
+  append-only). A decisão de fundo — modelo aberto, local, sem rede no caminho da busca — continua inteira,
+  e ficou mais forte: a consulta embedda em 8,7 ms na placa e 23,3 ms na CPU.
 - **Os CSVs em `dados/` (1,97 GB) devem ser preservados**: são eles que reconstroem o banco do zero sem
   rebaixar nada do TCU.
 - ~~Dependências em `vendor/` em vez de virtualenv~~ — resolvido em 2026-08-15 ([D-017](DECISOES.md));

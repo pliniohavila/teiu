@@ -709,6 +709,10 @@ Com `sentence-transformers` são **41 pacotes**; na versão de CPU do PyTorch d�
 CUDA — que é a que P-11 escolhe — dá **~3,5 GB**, mais ~470 MB de pesos em cache por modelo. A separação
 proposta:
 
+> **Medido na etapa 5: são 6,4 GB, e não ~3,5 GB**, mais 977 MB de pesos em cache. As bibliotecas CUDA
+> vêm hoje como pacotes separados (cuDNN, cuBLAS, NCCL, cuSPARSE) em vez de dentro do wheel do torch. A
+> separação abaixo continua valendo — e ficou mais importante, não menos.
+
 | Arquivo | Conteúdo | Quem precisa |
 |---|---|---|
 | `requirements.txt` | `httpx`, `psycopg`, e a partir daqui `fastapi`, `uvicorn` | ingestão, busca lexical, API |
@@ -917,6 +921,7 @@ provar.
 | `./teiu avaliacao teto` | compara formas de limitar os candidatos da perna lexical (etapa 3) |
 | `./teiu lexemas [--recalcular]` | mostra e recalcula a `lexema_df` (etapa 3) |
 | `./teiu buscar "texto" [--k --teto --limiar --termos]` | a perna lexical pela linha de comando |
+| `./teiu embedding aferir [--modelo M] [--dispositivo auto\|cuda\|cpu] [--amostra 256] [--lote 32] [--sem-cpu]` | a etapa 5: mede o serviço nesta máquina — velocidade, tokenização, latência de consulta e `fp16` × `fp32`. Não escreve no banco |
 | `./teiu embeddar [--modelo M] [--lote 32] [--dispositivo cuda\|cpu] [--secoes ...]` | gera embeddings; retomável |
 | `./teiu indexar [--modelo M]` | cria o índice HNSW com `maintenance_work_mem` elevado |
 | `./teiu buscar` ganha `[--de --ate --colegiado --relator --secao]` | os filtros de §9, na etapa 9 |
@@ -940,6 +945,8 @@ inevitável:
 | localização do gold | sondas → offsets, com texto sintético e elisão no meio |
 | `Embeddador` falso | dimensão e determinismo, sem carregar pesos |
 | **`fp16` contra `fp32`** | cosseno > 0,999 e ≥95% de sobreposição no top-10 de vizinhos, sobre uma amostra fixa — é o teste que impede a meia-precisão de P-11 degradar sem ninguém ver (pula se não houver GPU) |
+| **o `dtype` dos pesos carregados** | que a linha acima está de fato comparando `fp16` com `fp32`. Acrescentado na etapa 5: um teste de igualdade não avisa quando passa a comparar duas coisas idênticas, e se `.half()` deixar de pegar o teste anterior passa com folga sem medir nada |
+| redução de lote por falta de VRAM | o lote cai pela metade até caber, erro que não é de memória sobe intacto, e no mínimo desiste em vez de girar (§5) |
 | contrato da API | forma da resposta e presença de todos os campos da âncora, com o embeddador falso |
 | busca (com banco) | filtro reduz o conjunto; filtro sem consulta funciona; página 2 não repete a 1 |
 
@@ -1062,7 +1069,7 @@ Dez etapas. A ordem continua sendo **o que se mede sem embedding vem antes** —
 | 2 | ✅ Localização do gold de trecho (P-8) | % de teses com gold localizado, em varredura completa — **99,88%, §18** |
 | 3 | ✅ `lexema_df` + seleção por raridade e teto (P-5) | **o efeito do teto sobre o recall** — medido, e o teto foi descartado: recall@20 de 16,7% contra 38,3% sem ele, **§18** |
 | 4 | ✅ `./teiu avaliar --so-lexical` nas 2.423 teses | **corrigiu: a régua é 39,7% de recall@20, não 57%. E 73% dos acórdãos certos já estão no conjunto recuperado — §18** |
-| 5 | Serviço de embedding (P-2, P-11) + teste `fp16`×`fp32` | 251 chunks/s medidos na máquina; cosseno > 0,999 |
+| 5 | ✅ Serviço de embedding (P-2, P-11) + teste `fp16`×`fp32` | **258,5 chunks/s medidos no projeto, cosseno mínimo de 0,99999974 — e a truncagem custa 4,4% dos tokens, não 40% — §18** |
 | 6 | Embedding e índice, 384 dim, corpus inteiro | ~1 h 50 min; recall vetorial puro sobre o conjunto inteiro |
 | 7 | Fusão + varredura de pesos, `k` e `ef_search` | **o ganho da fusão sobre a etapa 4** — em MRR e nDCG@10, não só em recall |
 | 8 | Repetir 6 e 7 com 768 dim, e com um alvo de chunk menor | ~3 h por volta; fecha P-1, [D-002](DECISOES.md) e [D-019](DECISOES.md) com números |
@@ -1096,7 +1103,7 @@ o custo de 36 horas tornava retórica.
 
 | Risco | Impacto | Mitigação |
 |---|---|---|
-| **38,3% dos chunks truncados a 512 tokens** (§2.5) | Pernas enxergam corpora diferentes; fusão distorcida sem sintoma | Etapa 8: rechunkar com alvo menor e medir — agora é barato; relatório declara a taxa de truncagem |
+| ~~**38,3% dos chunks truncados a 512 tokens** (§2.5)~~ **40,3%, e custa 4,4% dos tokens** (etapa 5) | Pernas enxergam corpora diferentes; fusão distorcida sem sintoma | **Dimensionado na etapa 5**: a truncagem come 4,4% do material, não 40%. Continua valendo a etapa 8 — rechunkar com alvo menor e medir —, agora sabendo que o teto do ganho é pequeno. O relatório declara as duas taxas |
 | `ts_rank_cd` sem suporte de índice (§2.3) | Busca inutilizável | P-5, com gatilho numérico para extensão de BM25 |
 | **Memória para dois índices HNSW ao mesmo tempo** (§14) | `CREATE INDEX` cai ou constrói em disco | Comparar os modelos em sequência, apagando o perdedor; ou `.wslconfig` de §14.1 |
 | Índice HNSW maior que o cache | Latência dominada por I/O | Medir frio e quente; `shared_buffers` é a primeira alavanca, e depende de §14.1 |
@@ -1107,7 +1114,7 @@ o custo de 36 horas tornava retórica.
 | `fp16` degradar a qualidade sem sintoma | Recuperação pior sem causa aparente | Conferido (cosseno > 0,999) e transformado em teste de regressão (§13) |
 | Rodada de embedding cai no meio | Perda de trabalho | Retomável por anti-junção, lista fechada antes da escrita ([D-025](DECISOES.md)), trava de [D-024](DECISOES.md) |
 | API respondendo com perna vetorial incompleta | Resultado ruim sem sintoma | `/saude` declara cobertura; invariante 2 de §13 |
-| Dependências saltam de 54 MB para 3,5 GB (CUDA) | Instalação e CI mais pesados | `requirements-ml.txt` separado, com a linha de CPU comentada ao lado (§5) |
+| ~~Dependências saltam de 54 MB para 3,5 GB (CUDA)~~ **6,4 GB** (etapa 5) | Instalação e CI mais pesados | `requirements-ml.txt` separado, com a linha de CPU comentada ao lado (§5). **E a versão do torch presa a `+cu126`**: sem isso o pip instala a compilação de CUDA 13 do PyPI, que não fala com o driver desta máquina e não levanta erro ([D-032](DECISOES.md#d-032)) |
 | ~~36 h de CPU por rodada inviabiliza iterar~~ | — | **Resolvido por P-11**: 1 h 19 min na GPU. Era o risco nº 1 deste plano |
 
 ---
@@ -1393,3 +1400,74 @@ e uma não aparece.
 A amostra daquela sondagem não foi guardada, a `lexema_df` dela era outra (3% dos chunks) e não existe
 mais, e o número que interessa — o do conjunto inteiro — já está medido. Reconstruir o passado custaria
 mais do que vale saber por que ele estava errado.
+
+### Etapa 5 — O serviço de embedding ✅ *17/08/2026*
+
+Decisão em [D-032](DECISOES.md#d-032). Módulo [`embedding.py`](../src/teiu/embedding.py),
+`requirements-ml.txt` e o comando `./teiu embedding aferir`, medido sobre **2.000 chunks reais** da versão
+`c2-a1800-s1` (média de 1.874 caracteres) — não sobre texto sintético, e não nesta ou naquela máquina:
+nesta, pelo virtualenv do projeto.
+
+**A pergunta da etapa era se §2.8 se reproduz dentro do projeto. Reproduz.**
+
+| | taxa | recorte de P-3 (1.195.698 chunks) | pico de VRAM | ganho sobre CPU |
+|---|---:|---:|---:|---:|
+| **`cuda` fp16** | **258,5 /s** | **1 h 17 min** | 389 MB | **22,5×** |
+| `cuda` fp32 | 85,1 /s | 3 h 54 min | 754 MB | 7,4× |
+| `cpu` fp32 | 11,5 /s | 28 h 51 min | — | 1,0× |
+
+§2.8 tinha medido 251 /s e 407 MB, e projetado 1 h 19 min: bate. **O que não bate é o ganho**, e para
+menos: a CPU deste ambiente faz 11,5 chunks/s contra os 9,32 de §2.5, então a placa vale **22,5×**, não
+27×. A conclusão fica onde estava — 1 h 17 min contra 28 h 51 min decide a fase do mesmo jeito.
+
+**A meia precisão é ainda mais inofensiva do que a sondagem dizia**, sobre 256 chunks iguais nas duas
+precisões:
+
+| | §2.8 | **etapa 5** | critério de §13 |
+|---|---:|---:|---:|
+| cosseno mínimo `fp16` × `fp32` | 0,999757 | **0,99999974** | > 0,999 |
+| top-10 de vizinhos coincidente | 98,9% | **99,8%** | ≥ 95% |
+
+E o teste de regressão ganhou **um segundo teste, que confere o pressuposto do primeiro**: um teste de
+igualdade não avisa quando passa a comparar duas coisas idênticas. Se `.half()` deixasse de pegar numa
+versão futura do `sentence-transformers`, a comparação viraria `fp32` contra `fp32`, passaria com folga e
+não estaria medindo nada. O teste novo lê o `dtype` dos pesos carregados; o relatório imprime a mesma
+linha.
+
+**O achado da etapa está na truncagem, e ele desinflama o risco nº 1 de §16.**
+
+| | |
+|---|---:|
+| Caracteres por token | **3,84** (§2.5: 3,81) |
+| Mediana de tokens por chunk | **496** (máximo observado: 826) |
+| **Chunks acima de 512 tokens** | **40,3%** (§2.5: 38,3%, sobre 256 chunks) |
+| **Tokens além do corte** | **4,4%** |
+
+As duas últimas linhas medem coisas diferentes, e a segunda nunca tinha sido medida. Que 40% dos chunks
+sejam truncados soa como meio corpus invisível para a perna vetorial; o que se perde de fato é **4,4% do
+material**, porque a mediana estoura o limite por poucos tokens e não por centenas. A assimetria entre as
+duas pernas existe e continua sendo argumento para a etapa 8 medir um alvo de chunk menor — mas ela é de
+4% do texto, não de 40%. (Os 40,3% são do recorte de P-3; sobre o corpus inteiro, com `QUORUM`, são 39,6%
+— o resto da diferença para os 38,3% de §2.5 é amostra de 256.)
+
+**Latência de embeddar uma consulta**, que é o único caminho quente do modelo: **8,7 ms** na placa e
+23,3 ms na CPU (mediana de 30). §2.7 tinha medido 20,1 ms em CPU. As duas cabem no orçamento da busca, que
+é gasto no Postgres — a API pode deixar a placa livre.
+
+**Duas invariantes que a etapa 6 vai precisar, medidas aqui:** duas passadas do mesmo texto dão cosseno
+**1,00000000** (é o que autoriza retomar uma rodada interrompida por anti-junção, inclusive em outro
+dispositivo), e o prefixo de tarefa de P-2 move o vetor em **0,0081** de cosseno — pouco para o olho, e
+**dezenas de milhares de vezes** o que a meia precisão move. Trocar `query:` com `passage:` é um erro real
+e silencioso, e é por isso que ele não fica na mão do chamador.
+
+**O que custou a etapa, e não estava no plano.** A instalação com CUDA pesa **6,4 GB**, e não os ~3,5 GB
+que §5 estimou, mais **977 MB** de pesos em cache: as bibliotecas CUDA vêm hoje como pacotes separados
+(cuDNN, cuBLAS, NCCL) em vez de dentro do wheel. E a primeira tentativa de instalação **instalou limpa e
+não enxergou a placa** — `--extra-index-url` com `torch>=2.4` faz o pip preferir o PyPI, que publica torch
+compilado para CUDA 13, e o driver desta máquina fala CUDA 12.6. O sintoma foi `torch.cuda.is_available()`
+falso dentro de um `UserWarning`. Daí a versão presa a `torch==2.13.0+cu126` e o comentário no topo do
+arquivo: é a linha que alguém vai errar. Ver [D-032](DECISOES.md#d-032).
+
+*Fora do escopo, de propósito:* escrever vetor no banco, o índice HNSW e qualquer afirmação sobre qualidade
+de recuperação. Velocidade e precisão numérica são propriedades do serviço; **se o modelo recupera
+jurisprudência do TCU é a etapa 6**, contra os 39,7% de [D-031](DECISOES.md#d-031).

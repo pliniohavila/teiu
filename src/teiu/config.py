@@ -49,6 +49,18 @@ DSN = (
 
 VERSAO_PIPELINE = "0.1.0"
 
+# Serviço de embedding (Fase 2, P-2 e P-11). O modelo é o candidato de 384
+# dimensões de P-1; trocá-lo por `intfloat/multilingual-e5-base` é o que a etapa
+# 8 faz para fechar a dimensão do vetor por medição.
+#
+# `auto` escolhe a GPU quando ela existe e cai para a CPU quando não —
+# **dizendo** que caiu. `cuda` explícito numa máquina sem placa levanta erro em
+# vez de degradar 27× em silêncio; ver `embedding.escolher_dispositivo`.
+MODELO_EMBEDDING = os.environ.get(
+    "TEIU_MODELO_EMBEDDING", "intfloat/multilingual-e5-small"
+)
+DISPOSITIVO = os.environ.get("TEIU_DISPOSITIVO", "auto")
+
 # Ordem em que as seções nativas do acórdão são armazenadas. A ordem importa:
 # é a sequência lógica do documento, e será a base do chunking na Fase 1.
 SECOES = [

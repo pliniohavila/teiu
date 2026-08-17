@@ -775,3 +775,75 @@ configuração A e **76 min** nas duas, e fica gravada em CSV — a etapa 7 comp
 sem remedir a perna lexical. **O que continua valendo é o limite de [D-030](#d-030)**: o gabarito é feito
 de enunciados, e a consulta que uma pessoa digita não é isso. 39,7% é régua de comparação entre
 configurações; não é previsão do que JUR02 entrega a um usuário.
+
+---
+
+## D-032 — 2026-08-17 18:15 — O serviço de embedding: dois métodos, GPU em `fp16`, CPU de reserva · vigente
+
+Implementa a **etapa 5 de §15** e as propostas **P-2** e **P-11** de [plano-fase-2.md](plano-fase-2.md).
+Módulo [`src/teiu/embedding.py`](../src/teiu/embedding.py), arquivo `requirements-ml.txt` e o comando
+`./teiu embedding aferir`. Números completos em [§18](plano-fase-2.md).
+
+**Contexto.** A perna vetorial precisava de uma peça que ainda não existia: alguma coisa que transforme
+texto em vetor. A sondagem que escreveu o plano (§2.8) mediu essa peça num ambiente descartável, com o
+PyTorch instalado à mão fora do projeto — a pendência "a GPU não está configurada no projeto" era
+literalmente isso. Esta etapa põe a peça dentro do projeto, versionada, e confere se os números da
+sondagem se reproduzem aqui.
+
+**Decisão.**
+
+1. **Dois métodos, não um** (P-2). `Embeddador` tem `documentos()` e `consulta()`, e o prefixo de tarefa da
+   família E5 — `passage: ` e `query: ` — é aplicado **dentro** da implementação. Trocar os dois não
+   levanta exceção nenhuma; medido nesta etapa, o prefixo move o vetor em 0,0081 de cosseno, que é pouco
+   para o olho e **mais de dez mil vezes** o que a meia precisão move (0,0000003). É um erro real e
+   silencioso, e por isso não fica na mão do chamador.
+2. **O dispositivo é `auto` por configuração, com uma assimetria deliberada**: `auto` cai para a CPU
+   dizendo por quê; **`cuda` explícito sem placa levanta erro**. Pedir a GPU e receber 22× menos velocidade
+   em silêncio é o mesmo modo de falha do prefixo trocado.
+3. **`fp16` é da placa, e só.** Em CPU a meia precisão volta para `fp32` sozinha — o PyTorch em x86 a
+   emula, e sai mais lenta que a precisão cheia.
+4. **O rótulo gravado em `chunk_embeddings.modelo` é o nome do modelo, e nada mais** — sem dispositivo, sem
+   precisão. É o que permite retomar na CPU uma rodada começada na placa sem invalidar o que já foi
+   escrito.
+5. **`requirements-ml.txt` separado**, com a compilação CUDA presa por versão exata, e o caminho de CPU
+   comentado ao lado.
+6. **`./teiu embedding aferir` mede, não escreve.** Embeddar o corpus é a etapa 6; esta etapa entrega o
+   serviço e a medição dele.
+
+**Por quê a versão do torch é presa a `+cu126`, e não a um intervalo.** Porque a primeira tentativa desta
+etapa instalou limpo e não enxergou a placa. Com `--extra-index-url` e `torch>=2.4`, o pip preferiu o
+PyPI — que hoje publica torch compilado para **CUDA 13** — e o driver desta máquina fala **CUDA 12.6**. O
+sintoma foi `torch.cuda.is_available() == False` e um aviso de "NVIDIA driver is too old" **dentro de um
+`UserWarning`**, ou seja: instalação bem-sucedida, comando rodando, 22× mais devagar, sem erro. Prender a
+versão a `torch==2.13.0+cu126` faz o pip escolher o índice do PyTorch por construção. O comentário no topo
+do arquivo explica as duas alternativas, porque é a linha que alguém vai errar.
+
+**O que a aferição achou, e não estava previsto.**
+
+- **Os números de §2.8 se reproduzem, e o ganho da placa é menor do que ele dizia.** 258,5 chunks/s em
+  `fp16` (§2.8: 251) — mas a CPU deste ambiente faz **11,5 chunks/s**, e não os 9,32 medidos lá. O ganho é
+  de **22,5×**, não 27×. A conclusão não muda de lado: 1 h 17 min de placa contra 28 h 51 min de CPU.
+- **A meia precisão é ainda mais inofensiva do que §2.8 mediu**: cosseno mínimo de **0,99999974** contra os
+  0,999757 da sondagem, e 99,8% dos dez vizinhos coincidindo. O teste de regressão de §13 existe e passa.
+- **E o teste de regressão ganhou um segundo teste, que confere o pressuposto dele.** Um teste de igualdade
+  não avisa quando passa a comparar duas coisas idênticas: se `.half()` deixasse de pegar numa versão
+  futura do `sentence-transformers`, a comparação viraria `fp32` contra `fp32`, passaria com folga e não
+  estaria medindo nada. O teste novo lê o `dtype` dos pesos carregados.
+- **A truncagem tem duas medidas, e a segunda muda a leitura do risco.** 40,3% dos chunks do recorte de P-3
+  passam de 512 tokens — confirma os 38,3% de §2.5 —, mas **só 4,4% dos tokens ficam além do corte**. A
+  assimetria entre as duas pernas é de 4% do material, não de 40%.
+- **A instalação pesa 6,4 GB, não os ~3,5 GB que §5 do plano estimou**, mais 977 MB de pesos em cache. As
+  bibliotecas CUDA vêm hoje como pacotes separados (cuDNN, cuBLAS, NCCL) e não dentro do wheel.
+
+**Consequência.** A etapa 6 tem tudo de que precisa: serviço com interface, dispositivo resolvido,
+velocidade conhecida (1 h 17 min para o recorte inteiro em 384 dimensões) e três invariantes conferidas —
+determinismo entre passadas, `fp16` equivalente a `fp32`, e a dimensão do modelo batendo com a da tabela.
+Fica **fora** desta etapa, de propósito: escrever vetor no banco, o índice HNSW e qualquer afirmação sobre
+qualidade de recuperação. Velocidade e precisão numérica são propriedades do serviço; se o modelo recupera
+jurisprudência do TCU é a etapa 6, contra os 39,7% de [D-031](#d-031).
+
+**Corrige [D-003](#d-003) num ponto.** Lá está escrito "modelo aberto rodando local, **em CPU**". A parte
+"em CPU" deixa de valer: o embedding roda na placa, em meia precisão. A decisão de fundo — modelo aberto,
+local, sem chamada de rede no caminho da busca — continua inteira, e ficou mais forte: a consulta embedda
+em **8,7 ms** na GPU e 23,3 ms na CPU, então a API pode deixar a placa livre e ainda assim não pagar nada
+perto do que gasta no Postgres.

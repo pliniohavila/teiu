@@ -33,6 +33,11 @@ python3 -m venv .venv
 ./teiu construir              # do zero ao recorte 2022+ carregado e chunkado
 ```
 
+Ingestão, busca lexical e testes cabem nesses 54 MB de dependência. A **perna vetorial** é a exceção, e é
+opt-in: `pip install -r requirements-ml.txt` traz PyTorch e `sentence-transformers` — ~3,5 GB na compilação
+com CUDA, ~800 MB na de CPU. **Leia o comentário no topo do arquivo antes de instalar**: é ali que se
+escolhe entre as duas, e escolher errado instala limpo e não enxerga a placa ([D-032](docs/DECISOES.md)).
+
 `construir` é retomável: baixa o que falta, pula arquivo já concluído e chunka só o que entrou.
 
 Os demais comandos:
@@ -52,6 +57,7 @@ Os demais comandos:
 | `./teiu lexemas [--recalcular]` | frequência de documento por lexema, que alimenta a seleção de termos |
 | `./teiu buscar "texto"` | busca lexical pela linha de comando — sem fusão e sem filtros, ainda |
 | `./teiu avaliar --so-lexical` | recall e MRR contra as 2.423 teses do gabarito, com relatório carimbado — a régua da Fase 2 ([D-031](docs/DECISOES.md)) |
+| `./teiu embedding aferir` | mede o serviço de embedding nesta máquina: velocidade, tokenização e `fp16` × `fp32` ([D-032](docs/DECISOES.md)) — precisa do `requirements-ml.txt` |
 
 A atualização automática está **suspensa por decisão** ([D-026](docs/DECISOES.md)): o corpus está congelado
 na publicação do TCU de 14/08/2026 e `./teiu atualizar` roda sob demanda. Para retomar o ciclo diário, sem
@@ -97,6 +103,8 @@ src/teiu/
   avaliacao.py    carga do gabarito da Fase 2 (Jurisprudência Selecionada)
   gold.py         localização do trecho de ouro de cada tese
   busca_lexical.py  seleção de termos por raridade e a busca full-text
+  embedding.py    o serviço de embedding: prefixo de tarefa, GPU e fp16
+  avaliar.py      a avaliação contra o gabarito — a régua da Fase 2
   metricas.py     recall, MRR, percentis — funções puras
   cli.py          linha de comando
 ```

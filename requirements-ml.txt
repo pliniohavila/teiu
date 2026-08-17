@@ -1,0 +1,37 @@
+# Fase 2 — o que a perna vetorial precisa, e só ela.
+#
+# Estas dependências ficam fora de requirements.txt de propósito (§5 do plano da
+# Fase 2): a ingestão, a busca lexical e os testes continuam rodando numa
+# instalação de 54 MB, e os gigabytes abaixo são uma escolha declarada de quem
+# vai embeddar ou consultar a perna vetorial.
+#
+# ATENÇÃO ÀS DUAS LINHAS DO TORCH. Elas decidem com qual CUDA o PyTorch vem, e
+# errar isso não dá um erro de instalação: dá uma instalação que instala limpa e
+# não enxerga a placa — 27× mais devagar (§2.8), ou nem isso.
+#
+#   • Com placa NVIDIA (o caso desta máquina — RTX 3050 pelo WSL2), como está.
+#     Pesa ~3,5 GB. A versão é presa a `+cu126` de propósito, e não é excesso de
+#     zelo: o driver desta máquina é o 560.70, que fala CUDA 12.6, e o PyPI hoje
+#     publica torch compilado para CUDA 13. Sem o `+cu126` explícito o pip
+#     escolhe o do PyPI — que instala sem reclamar e responde
+#     `torch.cuda.is_available() == False` com "NVIDIA driver is too old".
+#     Ver D-032.
+#
+#   • Sem placa, ou com driver anterior ao 12.6: comente as duas linhas abaixo e
+#     descomente `torch>=2.4`. Vem a compilação de CPU do PyPI, ~800 MB, e o
+#     Embeddador cai para o dispositivo de reserva sozinho (P-11). Nada mais
+#     muda — os vetores são os mesmos (§2.8).
+#
+# Nada precisa ser instalado no Windows: o driver e as bibliotecas CUDA já estão
+# lá, e o WSL2 as expõe em /usr/lib/wsl/lib.
+
+--extra-index-url https://download.pytorch.org/whl/cu126
+torch==2.13.0+cu126
+
+# torch>=2.4        # ← o caminho de CPU; ver acima
+
+sentence-transformers>=3.0
+
+# Os pesos do modelo (~470 MB no de 384 dimensões) não estão aqui: são baixados
+# na primeira execução para ~/.cache/huggingface e ficam em cache. `./teiu
+# embedding aferir` é o comando que os puxa pela primeira vez.

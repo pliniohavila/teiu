@@ -237,18 +237,22 @@ Detalhada em [plano-fase-2.md](plano-fase-2.md), com as medições que corrigira
 seção — entre elas a de que a perna lexical seria só `ts_rank_cd`, e a de que embeddar o corpus inteiro
 caberia no orçamento desta máquina.
 
-- [ ] Serviço local de embedding, isolado atrás de uma interface (para permitir troca).
-- [ ] Embedding do corpus e das consultas. *(Na GPU, em `fp16`: 251 chunks/s contra 9,3 em CPU, o que põe
-  o corpus inteiro em 1h19 — plano-fase-2.md §2.8. Armazenado em `halfvec`; a dimensão, 384 ou 768, sai
-  da avaliação e não do custo.)*
+- [x] Serviço local de embedding, isolado atrás de uma interface (para permitir troca). *(Etapa 5,
+  [D-032](DECISOES.md): `src/teiu/embedding.py`, dois métodos — consulta e documento —, GPU em `fp16` com
+  CPU de reserva, e `./teiu embedding aferir` medindo tudo nesta máquina.)*
+- [ ] Embedding do corpus e das consultas. *(Na GPU, em `fp16`: **259 chunks/s medidos no projeto**, contra
+  11,5 em CPU, o que põe o recorte de P-3 em **1h17** — plano-fase-2.md §18, etapa 5; a sondagem de §2.8
+  dizia 251/s e 1h19, e se reproduziu. Armazenado em `halfvec`; a dimensão, 384 ou 768, sai da avaliação e
+  não do custo.)*
 - [ ] Busca híbrida: perna lexical com seleção de termos por raridade + distância de cosseno no
   `pgvector`, fundidas por RRF. *(`ts_rank_cd` sobre todos os lexemas da consulta casa 97% do corpus e
   leva 142 s — plano-fase-2.md §2.3.)*
 - [ ] Filtros por processo, relator, data, colegiado, tipo de processo — SQL puro, combináveis com a busca.
 - [ ] Endpoints REST e paginação.
 - [ ] **Avaliação automática** contra a Jurisprudência Selecionada; pesos da fusão ajustados por essa
-  métrica. *(São 2.423 teses no recorte, 100% casadas com o banco; a perna lexical sozinha já recupera
-  ~57% no top-20 — é essa a linha de base que a fusão tem de bater.)*
+  métrica. *(São 2.423 teses no recorte, 100% casadas com o banco; a perna lexical sozinha recupera
+  **39,7%** no top-20 — é essa a linha de base que a fusão tem de bater. Os "~57%" que esta linha trazia
+  eram de uma sondagem de 60 consultas e não se reproduziram: ver [D-031](DECISOES.md).)*
 - [ ] **Entrega:** busca funcionando com recall medido, não presumido.
 
 ### Fase 3 — Interface web

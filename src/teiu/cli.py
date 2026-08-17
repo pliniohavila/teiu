@@ -14,6 +14,7 @@
   python -m teiu lexemas --recalcular   # frequência de documento por lexema
   python -m teiu buscar "texto"         # perna lexical (P-5)
   python -m teiu avaliar --so-lexical   # a régua da fase (§11)
+  python -m teiu embedding aferir       # o serviço de embedding (P-2, P-11)
 """
 
 from __future__ import annotations
@@ -24,8 +25,8 @@ from datetime import date, datetime
 from pathlib import Path
 
 from . import (atualizacao, avaliacao, avaliar, busca_lexical, chunking, config,
-               db, download, gold, indexacao, ingestao, manifesto, medicao,
-               verificacao)
+               db, download, embedding, gold, indexacao, ingestao, manifesto,
+               medicao, verificacao)
 
 
 # ---------------------------------------------------------------- utilidades
@@ -619,6 +620,57 @@ def _reemitir(args) -> int:
     return 0
 
 
+def cmd_embedding_aferir(args) -> int:
+    """Etapa 5 de §15: o serviço de embedding existe, e é medido nesta máquina.
+
+    A sondagem de §2.8 rodou num ambiente descartável, com o torch instalado à
+    mão fora do projeto — é o que a pendência "a GPU não está configurada no
+    projeto" dizia. Este comando é o que fecha essa pendência: os mesmos números,
+    pelo `requirements-ml.txt` versionado, sobre chunks reais do corpus.
+
+    Nada é escrito no banco. Embeddar o corpus é a etapa 6.
+    """
+    versao = _versao_de(args)
+    with db.conectar() as conn:
+        chunks = embedding.amostra_de_chunks(conn, versao, args.amostra)
+        if not chunks:
+            print(f"erro: nenhum chunk da versão {versao} — rode `./teiu chunkar`",
+                  file=sys.stderr)
+            return 1
+        total = embedding.chunks_a_embeddar(conn, versao)
+        # As consultas de latência saem do próprio gabarito: enunciado não é
+        # consulta de gente (D-030), mas é o texto que a etapa 6 vai embeddar
+        # 2.423 vezes, e medir com ele é medir o que vai acontecer.
+        casos = busca_lexical.amostra(conn, 10, args.ano_inicial)
+    consultas = [c.enunciado for c in casos] or [
+        "responsabilidade solidária de empresa contratada por sobrepreço"
+    ]
+
+    try:
+        dispositivo = embedding.escolher_dispositivo(args.dispositivo)
+    except (RuntimeError, ValueError) as exc:
+        print(f"erro: {exc}", file=sys.stderr)
+        return 1
+    print(f"{len(chunks)} chunks da versão {versao}, modelo "
+          f"{args.modelo or config.MODELO_EMBEDDING} em {dispositivo.nome} "
+          f"({dispositivo.motivo}).")
+    if not dispositivo.eh_gpu:
+        print("  !! sem GPU: a comparação fp16 × fp32 de P-11 não roda, e a\n"
+              "     projeção do corpus é a de CPU — 36,5 h em §2.5.")
+    print("  a primeira execução baixa os pesos do modelo (~470 MB).\n", flush=True)
+
+    afericao = embedding.aferir(
+        chunks, consultas, nome=args.modelo, dispositivo=args.dispositivo,
+        lote=args.lote, com_cpu=not args.sem_cpu, total_chunks=total,
+        vizinhos=args.vizinhos, com_prefixo=not args.sem_prefixo,
+    )
+    texto = embedding.relatorio(afericao, versao)
+    print(texto)
+    _salvar_relatorio(texto, "fase2-embedding")
+    concordancia = afericao.concordancia
+    return 0 if (concordancia is None or concordancia.aprovada()) else 1
+
+
 # --------------------------------------------------------------------- parser
 
 def _opcoes_de_chunking(p) -> None:
@@ -732,6 +784,29 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--limiar", type=float, default=busca_lexical.LIMIAR_DF)
     _opcoes_de_chunking(p)
     p.set_defaults(func=cmd_lexemas)
+
+    p = sub.add_parser("embedding", help="o serviço de embedding da Fase 2 (P-2, P-11)")
+    sub_emb = p.add_subparsers(dest="subcomando", required=True)
+    q = sub_emb.add_parser("aferir",
+                           help="mede velocidade, tokenização e fp16 × fp32 "
+                                "nesta máquina")
+    q.add_argument("--modelo", default=None,
+                   help=f"padrão: {config.MODELO_EMBEDDING}")
+    q.add_argument("--dispositivo", default=None, choices=["auto", "cuda", "cpu"],
+                   help="padrão: TEIU_DISPOSITIVO (auto). 'cuda' sem placa é erro,"
+                        " não queda silenciosa para a CPU")
+    q.add_argument("--amostra", type=int, default=256,
+                   help="chunks reais sorteados do corpus (padrão: 256, como §2.5)")
+    q.add_argument("--lote", type=int, default=embedding.LOTE)
+    q.add_argument("--vizinhos", type=int, default=10,
+                   help="profundidade da sobreposição na comparação fp16 × fp32")
+    q.add_argument("--sem-cpu", action="store_true",
+                   help="pula a coluna de CPU, que é a demorada")
+    q.add_argument("--sem-prefixo", action="store_true",
+                   help="embedda o chunk sem o prefixo contextual de D-002")
+    q.add_argument("--ano-inicial", type=int, default=None)
+    _opcoes_de_chunking(q)
+    q.set_defaults(func=cmd_embedding_aferir)
 
     p = sub.add_parser("buscar", help="busca lexical pela linha de comando (P-5)")
     p.add_argument("consulta")
