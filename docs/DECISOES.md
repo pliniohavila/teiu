@@ -682,3 +682,96 @@ tempo, e continua não tendo sido preciso.
 de 60 consultas tinha visto. As duas amostras são diferentes e a de §2.4 usava uma `lexema_df` amostrada
 em 3% dos chunks, que ordena a raridade pior. Não se resolve aqui: **a etapa 4 mede as 2.423 teses**, e é
 ela que confirma ou corrige o número da fase.
+
+---
+
+## D-031 — 2026-08-17 16:00 — A régua da fase: 39,7% de recall@20 na perna lexical, e os 57% de §2.4 saem · vigente
+
+Implementa a **etapa 4 de §15** e o comando de **§11** de [plano-fase-2.md](plano-fase-2.md). Módulo
+[`src/teiu/avaliar.py`](../src/teiu/avaliar.py), `ndcg` em
+[`src/teiu/metricas.py`](../src/teiu/metricas.py), comando `./teiu avaliar --so-lexical`. Números
+completos em [§18](plano-fase-2.md).
+
+**Contexto.** A fase inteira é comparativa: a perna vetorial (etapa 6), a fusão (etapa 7) e o alvo de
+chunk (etapa 8) só podem ser julgados contra um número que exista antes deles. Esse número vinha sendo
+citado como **57% de recall@20** desde §2.4 — uma sondagem de 60 consultas, com uma `lexema_df` amostrada
+em 3% dos chunks. A etapa 3 mediu 40,8% na mesma configuração, sobre 120 consultas, e registrou a
+divergência como pendência explícita para esta etapa.
+
+**Decisão.**
+
+1. **A régua da fase é 39,7% de recall@20 de acórdão**, medido sobre as **2.423 teses** do recorte com o
+   padrão de [D-030](#d-030) — limiar de 1%, 10 termos, sem teto. MRR 0,137 e nDCG@10 0,163; no nível de
+   trecho, 19,6% de recall@20 e nDCG@10 de 0,026.
+2. **Os 57% de §2.4 saem de circulação.** Não se reproduzem nem na configuração deles: "sem limiar, 8
+   termos" dá **44,7%** sobre o conjunto inteiro, 12 pontos abaixo do relatado.
+3. **A avaliação mede os dois níveis com denominadores separados** — acórdão sobre as 2.423 casadas,
+   trecho sobre as 2.420 com gold ([D-029](#d-029)). As três sem gold aparecem nominalmente no relatório.
+4. **O nDCG@10 de trecho é normalizado pelo teto real de cada tese**: quantos chunks da versão ativa
+   encostam no ouro dela, contados no banco.
+5. **`--so-lexical` é obrigatório** enquanto não houver perna vetorial; o cabeçalho do relatório traz as
+   linhas de modelo, precisão, recorte de P-3 e fusão em branco e nomeadas.
+6. **A execução é gravada** ao lado do relatório (`.csv` com uma linha por consulta, `.json` com os
+   parâmetros), e `./teiu avaliar --reemitir` reconstrói o relatório sem medir de novo.
+
+**Por quê a régua é a configuração A e não a B, que recupera mais.** Porque A é o padrão em produção, e é
+contra o que a busca de fato faz que as etapas seguintes têm de se comparar. A tabela das duas está no
+relatório e em §18, e a leitura honesta é que **B recupera 5,0 pontos a mais de recall@20 por 4,1× de
+mediana e 6,7× de p95** (0,98 s contra 0,24 s; 4,39 s contra 0,66 s).
+
+**E isso corrige uma afirmação de [D-030](#d-030), sem revogar a decisão dela.** Lá está escrito que o
+limiar de 1% não custa "recall que a amostra consiga distinguir" — z = 0,6 sobre 120 consultas. Sobre
+2.423, o mesmo teste pareado dá **z = −6,0** (perdeu 142, ganhou 262): a diferença sempre existiu, e o que
+faltava era potência para vê-la. **O padrão continua sendo o de D-030**, agora por um trade-off explícito
+— 5 pontos de recall@20 valem menos, nesta fase, do que um p95 quase 6× maior — e não por empate. Fica
+registrado que a frase "sem custo de recall" era verdadeira sobre 120 consultas e é falsa sobre 2.423.
+
+**O achado que reposiciona as etapas 6 a 8: o problema é ordenação, não recuperação.**
+
+| Onde está o acórdão certo | A · padrão | B · §2.4 |
+|---|---:|---:|
+| top-20 | 39,7% | 44,7% |
+| top-50 | 55,4% | 61,7% |
+| top-100 | 66,0% | 71,5% |
+| **em qualquer posição lida** (mediana de 161 acórdãos) | **73,0%** | **79,4%** |
+
+Em 73% das teses o acórdão certo **está no conjunto que a perna lexical trouxe** e não está no topo. Isso
+muda o que a perna vetorial precisa provar: ela não precisa achar o que o `tsvector` não acha — precisa
+ordenar melhor o que ele já trouxe, que é exatamente o que fusão e re-ranking fazem. E põe um teto no que
+qualquer re-ranqueamento pode entregar nesta profundidade: 73%, porque ninguém sobe o que não foi trazido.
+O mesmo vale no nível de trecho: 57,0% das teses têm um chunk de ouro em algum lugar dos 300 trechos
+lidos, contra 19,6% nos 20 primeiros.
+
+**Os cortes obrigatórios de §11 pagaram por si.** Dois deles mudam a leitura da média:
+
+| Corte (configuração A) | teses | recall@20 |
+|---|---:|---:|
+| Plenário | 1.209 | **52,8%** |
+| Primeira Câmara | 663 | 27,1% |
+| Segunda Câmara | 551 | 26,1% |
+| Acórdão de 41+ chunks | 1.286 | **46,4%** |
+| Acórdão de 13–40 chunks | 1.000 | 32,1% |
+
+O Plenário recupera **duas vezes melhor** que as câmaras, e é metade do gabarito: a média de 39,7% é média
+de duas populações diferentes. E **acórdão grande é recuperado melhor** — o ranqueamento é por chunk e o
+agrupamento por acórdão é apresentação ([P-6](plano-fase-2.md)), então um documento com 200 chunks compra
+mais bilhetes na mesma loteria que um de 6. Nenhuma das duas coisas é defeito a consertar nesta etapa; as
+duas são vieses a declarar em todo número da fase, e a segunda é aviso para o desenho da fusão.
+
+**Duas medidas menores, e uma delas a favor de P-3.** O `QUORUM` não aparece no corte por seção do gold —
+zero faixas, como a etapa 2 já tinha visto, o que sustenta deixá-lo fora da perna vetorial. E **67
+consultas (2,8%) caem na regra de borda "só termos comuns"** que a etapa 3 descobriu por acidente: o
+caminho existe no gabarito, é raro, e agora tem tamanho.
+
+**Aquecimento, porque senão a coluna de latência mede o disco.** Com o contêiner recém-iniciado a mesma
+consulta leva **3,83 s**; na segunda vez, **0,23 s**. A rodada roda e descarta 50 consultas antes de
+medir, o relatório diz quantas foram, e uma tabela por quarto da rodada mostra que a latência não anda
+depois disso (0,23 s a 0,25 s de mediana). O pior caso da configuração A é **5,44 s** — ele existe, e não
+aparecia em amostra de 120.
+
+**Consequência.** A fase passa a ter linha de base numerada e repetível: 39,7% de recall@20, 0,137 de MRR,
+0,163 de nDCG@10, p95 de 0,66 s, sobre corpus e gabarito carimbados. A rodada custa **12 min** na
+configuração A e **76 min** nas duas, e fica gravada em CSV — a etapa 7 compara a fusão com estes números
+sem remedir a perna lexical. **O que continua valendo é o limite de [D-030](#d-030)**: o gabarito é feito
+de enunciados, e a consulta que uma pessoa digita não é isso. 39,7% é régua de comparação entre
+configurações; não é previsão do que JUR02 entrega a um usuário.

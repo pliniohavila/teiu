@@ -168,7 +168,14 @@ Três leituras, e as três mudam o plano.
 **Existe linha de base, e ela é alta.** Só com o `tsvector` que a Fase 1 já construiu — sem um único
 embedding, sem uma hora de CPU — **57% das teses recuperam o acórdão de origem no top-20**. Com 60
 consultas o erro padrão é de ~6 pontos, então o número honesto é "entre 50% e 63%"; a etapa 4 de §15
-refaz a conta sobre as 2.423. Mas a ordem de grandeza está estabelecida, e **é contra ela que a perna
+refaz a conta sobre as 2.423.
+
+> **A etapa 4 refez, e os 57% não se sustentam:** 39,7% no padrão adotado e **44,7% nesta mesma
+> configuração**, sobre 2.423 teses ([§18](#18-resultados-por-etapa),
+> [D-031](DECISOES.md#d-031)). O intervalo "entre 50% e 63%" estava errado inteiro, e o motivo mais
+> provável é a `lexema_df` amostrada em 3% dos chunks que esta sondagem usou — ela ordena a raridade pior,
+> e a seleção de termos é toda baseada nessa ordem. **A linha de base existe e continua sendo o ponto do
+> parágrafo; ela é de dois quintos, não de três quintos.** Mas a ordem de grandeza está estabelecida, e **é contra ela que a perna
 vetorial terá de se justificar** — não contra zero, como o plano de desenvolvimento implicitamente supunha.
 
 **Mais termos não recuperam mais.** De *K*=8 para *K*=20, o recall não se move (56,7% → 56,7%) e a
@@ -914,6 +921,7 @@ provar.
 | `./teiu indexar [--modelo M]` | cria o índice HNSW com `maintenance_work_mem` elevado |
 | `./teiu buscar` ganha `[--de --ate --colegiado --relator --secao]` | os filtros de §9, na etapa 9 |
 | `./teiu avaliar [--modelo M] [--pesos 1,1] [--k 60] [--so-lexical\|--so-vetorial]` | relatório de §11 |
+| `./teiu avaliar --so-lexical [--amostra N] [--configuracoes ...] [--aquecer 50]` | como a etapa 4 o implementou: `--so-lexical` é obrigatório enquanto não há perna vetorial, `--amostra` recorta o conjunto de forma determinística, `--aquecer` roda e descarta N consultas antes de medir latência |
 | `./teiu servir [--porta 8000]` | sobe a API |
 | `./teiu chunkar` | ganha o recálculo de `lexema_df` ao fim |
 | `./teiu verificar` | ganha três invariantes novas (§13) |
@@ -1053,7 +1061,7 @@ Dez etapas. A ordem continua sendo **o que se mede sem embedding vem antes** —
 | 1 | ✅ Migração 004 + carga da Jurisprudência Selecionada | 17.754 teses no banco, 2.423 no recorte, 2.169 casadas — **§18** |
 | 2 | ✅ Localização do gold de trecho (P-8) | % de teses com gold localizado, em varredura completa — **99,88%, §18** |
 | 3 | ✅ `lexema_df` + seleção por raridade e teto (P-5) | **o efeito do teto sobre o recall** — medido, e o teto foi descartado: recall@20 de 16,7% contra 38,3% sem ele, **§18** |
-| 4 | `./teiu avaliar --so-lexical` nas 2.423 teses | **recall@20 lexical puro — confirma ou corrige os 57% ± 6 de §2.4. É a régua da fase** |
+| 4 | ✅ `./teiu avaliar --so-lexical` nas 2.423 teses | **corrigiu: a régua é 39,7% de recall@20, não 57%. E 73% dos acórdãos certos já estão no conjunto recuperado — §18** |
 | 5 | Serviço de embedding (P-2, P-11) + teste `fp16`×`fp32` | 251 chunks/s medidos na máquina; cosseno > 0,999 |
 | 6 | Embedding e índice, 384 dim, corpus inteiro | ~1 h 50 min; recall vetorial puro sobre o conjunto inteiro |
 | 7 | Fusão + varredura de pesos, `k` e `ef_search` | **o ganho da fusão sobre a etapa 4** — em MRR e nDCG@10, não só em recall |
@@ -1066,6 +1074,12 @@ número de recuperação antes de qualquer embedding. A sondagem de §2.4 diz qu
 recall@20 —, e isso reposiciona a fase: **a perna vetorial não é premissa, é um incremento que precisa se
 justificar contra um número que já existe.** Se na etapa 7 a fusão não bater a etapa 4 em MRR, o resultado
 honesto da fase é dizer isso.
+
+> **A etapa 4 mediu, e o número é 39,7%** — ver [§18](#18-resultados-por-etapa)
+> e [D-031](DECISOES.md#d-031). A afirmação de fundo deste parágrafo fica de pé, e mais forte do que
+> estava: a perna lexical sozinha recupera dois quintos dos acórdãos no top-20 e, o que importa mais,
+> **73% deles já estão no conjunto que ela traz, mal ordenados.** O que a perna vetorial tem de provar
+> não é achar o que falta — é ordenar o que já veio.
 
 O que mudou é que **não há mais um "ponto de decisão" antes do qual nada longo pode rodar**. A etapa 8, que
 antes autorizava ou não uma rodada de 12,7 horas, virou simplesmente "rodar de novo com outros
@@ -1231,6 +1245,14 @@ Isso reposiciona a tabela de §2.4: a comparação "cortar 45% do corpus contra 
 teto" comparava, sem saber, **duas formas de encolher o corpus** — e a segunda é pior, porque encolhe 92%
 em vez de 45% e não declara o quê.
 
+> **A etapa 4 corrigiu uma leitura desta grade, e só uma.** O empate entre o padrão de 1% e a linha "sem
+> limiar, 8 termos" (z = 0,6) era **falta de potência da amostra de 120**: sobre 2.423 consultas o mesmo
+> teste pareado dá **z = −6,0**, e o limiar de 1% custa 5,0 pontos de recall@20. A escolha do padrão fica
+> de pé — ela agora se justifica por trade-off medido, 5 pontos contra 6,7× de p95 —, e o que muda é a
+> frase "sem custo de recall". Ver [§18](#18-resultados-por-etapa)
+> e [D-031](DECISOES.md#d-031). O veredito sobre o **teto** não muda: ele foi rejeitado por z = 4,0 com
+> mais que o dobro de perda, e nada nesta etapa o reabilita.
+
 **A leitura que decide o padrão.** Ao mesmo orçamento de ~20 mil candidatos, o teto entrega 16,7% de
 recall@20 e a seleção por raridade entrega 35,8% — **mais que o dobro, e mais rápido** (0,23 s contra
 0,42 s de mediana). Fora a linha do teto, **todas as configurações caem entre 29% e 41% de recall@20, e
@@ -1269,3 +1291,105 @@ com julgamento humano, e isso não está no plano de nenhuma fase.
 *Descartado no caminho:* medir o teto contra a hipótese de que ele corta "os piores candidatos primeiro".
 Não corta nada por qualidade: a ordem é de bloco. Uma vez visto o histograma por ano, não há variante do
 teto que valha medir — nem 5.000, nem 50.000 —, porque todas recortam a mesma dimensão errada.
+
+### Etapa 4 — A régua: recall da perna lexical sobre o recorte inteiro ✅ *17/08/2026*
+
+Decisão em [D-031](DECISOES.md#d-031). Módulo [`avaliar.py`](../src/teiu/avaliar.py) e o comando
+`./teiu avaliar --so-lexical`. **2.423 consultas** — todas as teses do recorte com acórdão casado —, duas
+configurações sobre exatamente a mesma lista, 50 consultas de aquecimento descartadas antes de medir.
+
+| | consultas | r@1 | r@5 | r@10 | **r@20** | MRR | nDCG@10 | trecho r@20 | trecho nDCG@10 | mediana | p95 | pior |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| **A · padrão D-030** — limiar 1%, 10 termos | 2.423 | 6,1% | 20,8% | 29,3% | **39,7%** | 0,137 | 0,163 | 19,6% | 0,026 | **0,24 s** | **0,66 s** | 5,44 s |
+| B · §2.4 — sem limiar, 8 termos | 2.423 | 6,5% | 22,0% | 32,7% | **44,7%** | 0,149 | 0,179 | 22,4% | 0,031 | 0,98 s | 4,39 s | 9,75 s |
+
+**Os 57% de §2.4 não se reproduzem, e a diferença não é da amostra.** A configuração literal daquela
+sondagem dá **44,7%** aqui — 12 pontos abaixo dos 56,7% relatados sobre 60 consultas. A etapa 3 já tinha
+visto 40,8% em 120; passar para 2.423 moveu o número para cima, não para os 57%. O que §2.4 tinha de
+diferente era a `lexema_df` amostrada em 3% dos chunks, que ordena a raridade pior. **A régua da fase
+passa a ser 39,7%**, que é o que o padrão em produção entrega.
+
+**E o empate da etapa 3 entre as duas configurações era falta de potência.** Sobre 120 consultas, McNemar
+dava z = 0,6 e a leitura foi "dentro do ruído". Sobre 2.423, o mesmo teste dá **z = −6,0** — B perdeu 142
+consultas e ganhou 262. O limiar de 1% custa **5,0 pontos de recall@20 e 0,012 de MRR**, e compra 4,1× de
+mediana e **6,7× de p95**. [D-030](DECISOES.md#d-030) segue vigente, agora por trade-off medido em vez de
+por empate.
+
+**O achado da etapa: o problema é ordenação, não recuperação.**
+
+| Onde está o acórdão certo | A | B |
+|---|---:|---:|
+| top-20 | 39,7% | 44,7% |
+| top-50 | 55,4% | 61,7% |
+| top-100 | 66,0% | 71,5% |
+| **em qualquer posição lida** | **73,0%** | **79,4%** |
+
+Cada consulta lê 300 trechos, que dão uma mediana de **161 acórdãos distintos**. Em **73% das teses o
+acórdão certo está nessa lista** e não está no top-20 — quase o dobro do que o topo mostra. É o que
+reposiciona as etapas 6 a 8: **a perna vetorial não precisa achar o que o `tsvector` não acha; precisa
+ordenar melhor o que ele já traz.** E é também o teto de qualquer re-ranqueamento nesta profundidade: 73%,
+porque ninguém sobe o que não foi trazido. No nível de trecho a distância é maior ainda — 57,0% têm um
+chunk de ouro em algum lugar dos 300, contra 19,6% nos 20 primeiros.
+
+**Os cortes obrigatórios de §11, que é onde a média esconde o problema.** Por colegiado, configuração A:
+
+| colegiado | teses | r@20 acórdão | MRR | r@20 trecho |
+|---|---:|---:|---:|---:|
+| Plenário | 1.209 | **52,8%** | 0,199 | 24,9% |
+| Primeira Câmara | 663 | 27,1% | 0,079 | 14,6% |
+| Segunda Câmara | 551 | 26,1% | 0,073 | 13,8% |
+
+**O Plenário recupera duas vezes melhor que as câmaras, e é metade do gabarito**: 39,7% é média de duas
+populações que não se parecem. Por tamanho de acórdão, a explicação de parte disso:
+
+| tamanho (chunks da versão ativa) | teses | r@20 | MRR |
+|---|---:|---:|---:|
+| 5–12 | 137 | 32,1% | 0,089 |
+| 13–40 | 1.000 | 32,1% | 0,100 |
+| **41+** | 1.286 | **46,4%** | 0,172 |
+
+**Acórdão grande é recuperado melhor**, e isso é estrutural: o ranqueamento é por chunk e o agrupamento por
+acórdão é apresentação (P-6), então um documento de 200 chunks compra mais bilhetes que um de 6 na mesma
+loteria. Não é defeito a consertar aqui; é viés a declarar, e é aviso para o desenho da fusão.
+
+Por seção do gold — o corte que testa P-3 diretamente. Uma tese com ouro em duas seções entra nas duas
+linhas, e o recall de trecho de cada linha só conta acertos nas faixas daquela seção:
+
+| seção | teses | r@20 acórdão | r@20 trecho | MRR |
+|---|---:|---:|---:|---:|
+| VOTO | 2.317 | 39,3% | 16,9% | 0,135 |
+| RELATORIO | 948 | 43,8% | 12,2% | 0,152 |
+| ACORDAO | 154 | 43,5% | 11,7% | 0,158 |
+| VOTOMINISTROREVISOR | 43 | 46,5% | 14,0% | 0,174 |
+| DECLARACAOVOTO | 25 | 64,0% | 20,0% | 0,270 |
+| SUMARIO | 20 | 45,0% | 10,0% | 0,205 |
+| VOTOCOMPLEMENTAR | 14 | 64,3% | 21,4% | 0,239 |
+
+**O `QUORUM` não tem uma linha aqui**, porque não tem uma faixa de ouro sequer — a etapa 2 já tinha medido
+isso em 28.751 chunks, e é a segunda medição a favor de P-3.
+
+**A latência, e por que ela precisou de aquecimento.** Com o contêiner recém-iniciado a mesma consulta leva
+**3,83 s**; na segunda vez, **0,23 s** — 16×, e o número frio é o que iria para o relatório se a rodada
+começasse do zero. Daí `--aquecer 50`, declarado no cabeçalho, e a tabela por quarto da rodada que mostra
+o resto: mediana de 0,23 s no primeiro quarto e 0,24 s no último, sem deriva. O **pior caso de A é 5,44 s**
+— existe, e não aparece em amostra de 120 consultas.
+
+**Comportamento das duas configurações**, que explica a diferença de recall:
+
+| | termos (mediana) | candidatos (mediana) | rasas | vazias | reintroduziram | só comuns | minutos |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| A · padrão | 5 | 22.529 | 3 | 0 | 0 | 67 | 12,1 |
+| B · §2.4 | 8 | 76.666 | 3 | 0 | 0 | 0 | 64,2 |
+
+O limiar de 1% deixa a consulta com **5 lexemas de mediana**; B usa sempre 8, procura 3,4× mais candidatos
+e recupera 5 pontos a mais. E **67 consultas (2,8%) caem na regra de borda "só termos comuns"** que a etapa
+3 descobriu por acidente num teste de fumaça: o caminho existe no gabarito, é raro, e agora tem tamanho.
+
+**As três teses sem gold de trecho** ([D-029](DECISOES.md#d-029)) ficam fora do denominador de trecho e
+dentro do de acórdão, nominalmente listadas no relatório: duas têm o acórdão recuperado (posições 39 e 11)
+e uma não aparece.
+
+*Descartado no caminho:* refazer a sondagem de §2.4 com as 60 teses originais para explicar os 16 pontos.
+A amostra daquela sondagem não foi guardada, a `lexema_df` dela era outra (3% dos chunks) e não existe
+mais, e o número que interessa — o do conjunto inteiro — já está medido. Reconstruir o passado custaria
+mais do que vale saber por que ele estava errado.

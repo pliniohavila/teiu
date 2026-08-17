@@ -47,6 +47,29 @@ def mrr(posicoes: Sequence[int | None]) -> float:
     return sum(1 / p for p in posicoes if p) / len(posicoes)
 
 
+def ndcg(posicoes: Iterable[int | None], k: int, relevantes: int = 1) -> float:
+    """nDCG@k com ganho binário — a métrica sensível a ordem dentro do topo.
+
+    Recall@20 não distingue o acerto na primeira posição do acerto na vigésima, e
+    §2.4 mediu que é exatamente aí que esta busca é fraca: 8% de recall@1 contra
+    57% de recall@20. O ganho da fusão da etapa 7, se existir, aparece aqui e em
+    MRR antes de aparecer em recall.
+
+    `posicoes` são as posições 1-based dos itens relevantes que apareceram — uma
+    só no gabarito de acórdão, várias no de trecho, onde uma tese tem em média
+    quatro faixas de ouro tocando mais de um chunk.
+
+    `relevantes` é o **teto real**: quantos itens relevantes existem para esta
+    consulta. Normalizar por 1 quando existem seis chunks de ouro daria nDCG
+    perfeito a quem achou um deles e ignorou os outros cinco — e o ideal é achar
+    os seis, nas seis primeiras posições. O ideal satura em *k*: não há como pôr
+    mais que *k* itens nas *k* primeiras posições.
+    """
+    ganho = sum(1 / math.log2(p + 1) for p in posicoes if p and p <= k)
+    ideal = sum(1 / math.log2(i + 1) for i in range(1, min(relevantes, k) + 1))
+    return ganho / ideal if ideal else 0.0
+
+
 def percentil(valores: Sequence[float], p: float) -> float:
     """Percentil por posto mais próximo, sem interpolação.
 

@@ -51,6 +51,7 @@ Os demais comandos:
 | `./teiu avaliacao teto` | mede como limitar os candidatos da perna lexical ([D-030](docs/DECISOES.md)) |
 | `./teiu lexemas [--recalcular]` | frequência de documento por lexema, que alimenta a seleção de termos |
 | `./teiu buscar "texto"` | busca lexical pela linha de comando — sem fusão e sem filtros, ainda |
+| `./teiu avaliar --so-lexical` | recall e MRR contra as 2.423 teses do gabarito, com relatório carimbado — a régua da Fase 2 ([D-031](docs/DECISOES.md)) |
 
 A atualização automática está **suspensa por decisão** ([D-026](docs/DECISOES.md)): o corpus está congelado
 na publicação do TCU de 14/08/2026 e `./teiu atualizar` roda sob demanda. Para retomar o ciclo diário, sem

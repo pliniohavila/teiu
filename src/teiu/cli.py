@@ -13,6 +13,7 @@
   python -m teiu avaliacao teto         # o efeito do teto sobre o recall
   python -m teiu lexemas --recalcular   # frequência de documento por lexema
   python -m teiu buscar "texto"         # perna lexical (P-5)
+  python -m teiu avaliar --so-lexical   # a régua da fase (§11)
 """
 
 from __future__ import annotations
@@ -20,9 +21,10 @@ from __future__ import annotations
 import argparse
 import sys
 from datetime import date, datetime
+from pathlib import Path
 
-from . import (atualizacao, avaliacao, busca_lexical, chunking, config, db,
-               download, gold, indexacao, ingestao, manifesto, medicao,
+from . import (atualizacao, avaliacao, avaliar, busca_lexical, chunking, config,
+               db, download, gold, indexacao, ingestao, manifesto, medicao,
                verificacao)
 
 
@@ -112,11 +114,12 @@ def _chunkar(args, ano: int | None = None, silencioso: bool = False) -> indexaca
     return resultado
 
 
-def _salvar_relatorio(texto: str, nome: str) -> None:
+def _salvar_relatorio(texto: str, nome: str):
     config.RELATORIOS_DIR.mkdir(parents=True, exist_ok=True)
     destino = config.RELATORIOS_DIR / f"{nome}-{datetime.now():%Y%m%d-%H%M}.txt"
     destino.write_text(texto, encoding="utf-8")
     print(f"\nrelatório salvo em {destino.relative_to(config.RAIZ)}")
+    return destino
 
 
 # ------------------------------------------------------------------ comandos
@@ -511,6 +514,111 @@ def cmd_avaliacao_teto(args) -> int:
     return 0
 
 
+def cmd_avaliar(args) -> int:
+    """A avaliação de §11 — etapa 4 de §15, e a régua da fase.
+
+    Hoje só existe a perna lexical, e é por isso que `--so-lexical` é obrigatório
+    em vez de ser um modo entre três: pedir a fusão sem embedding no banco
+    devolveria um número que parece de fusão e é de outra coisa. As pernas
+    vetorial e fundida chegam nas etapas 6 e 7, e o cabeçalho do relatório já traz
+    as linhas delas em branco para que as rodadas não se confundam.
+    """
+    versao = _versao_de(args)
+    if args.reemitir:
+        return _reemitir(args)
+    if not args.so_lexical:
+        with db.conectar() as conn:
+            tem_vetores = avaliar.embeddings_existem(conn)
+        print(
+            "erro: a perna vetorial "
+            + ("existe no banco, mas a fusão é da etapa 7"
+               if tem_vetores else "ainda não existe (etapa 6 de §15)")
+            + ". Use `--so-lexical`.",
+            file=sys.stderr,
+        )
+        return 1
+
+    configuracoes = ([_configuracao(t) for t in args.configuracoes.split(",")]
+                     if args.configuracoes else list(avaliar.GRADE))
+    with db.conectar() as conn:
+        if not busca_lexical.total_chunks_da_df(conn, versao):
+            print("erro: lexema_df vazia para esta versão — rode "
+                  "`./teiu lexemas --recalcular`", file=sys.stderr)
+            return 1
+        conjunto = avaliar.casos(conn, versao, args.ano_inicial, args.amostra)
+        if not conjunto:
+            print("erro: nenhuma tese casada no recorte — rode "
+                  "`./teiu avaliacao carregar`", file=sys.stderr)
+            return 1
+        total = avaliar.total_do_recorte(conn, args.ano_inicial)
+        com_gold = sum(1 for c in conjunto if c.tem_gold)
+        print(f"{len(conjunto):,} consultas de {total:,} teses do recorte "
+              f"({com_gold:,} com gold de trecho) × {len(configuracoes)} "
+              f"{'configuração' if len(configuracoes) == 1 else 'configurações'}, "
+              f"versão {versao}\n", flush=True)
+
+        # O aquecimento vem antes da primeira medida e não depois: com o cache
+        # frio a mesma consulta leva 3,83 s em vez de 0,23 s, e a coluna de
+        # latência estaria medindo o disco.
+        aquecidas = avaliar.aquecer(
+            conn, conjunto, configuracoes[0], versao, args.aquecer,
+            profundidade=args.profundidade,
+        )
+        if aquecidas:
+            print(f"  {aquecidas} consultas de aquecimento, descartadas\n",
+                  flush=True)
+
+        rodadas = []
+        for indice, configuracao in enumerate(configuracoes):
+            rodadas.append(avaliar.rodar(
+                conn, conjunto, configuracao, versao, k=args.k,
+                profundidade=args.profundidade, rotulo=chr(65 + indice),
+            ))
+        texto = avaliar.relatorio(
+            conn, rodadas, versao, k=args.k, profundidade=args.profundidade,
+            ano_inicial=args.ano_inicial, total_recorte=total,
+            aquecimento=aquecidas,
+        )
+    print(texto)
+    destino = _salvar_relatorio(texto, "fase2-avaliacao")
+    # O dado bruto ao lado da leitura: a rodada inteira custa mais de uma hora, e
+    # recortar de outro jeito depois não pode exigir repeti-la.
+    medidas = avaliar.salvar_execucao(rodadas, destino, {
+        "versao": versao, "k": args.k, "profundidade": args.profundidade,
+        "ano_inicial": args.ano_inicial, "aquecimento": aquecidas,
+        "total_recorte": total, "emitido_em": datetime.now(),
+    })
+    print(f"medidas por consulta em {medidas.relative_to(config.RAIZ)}")
+    return 0
+
+
+def _reemitir(args) -> int:
+    """Reemite o relatório de uma execução já gravada, sem medir de novo.
+
+    O cabeçalho continua vindo do banco — ele carimba o corpus e o gabarito, que
+    é o que dá sentido aos números —, mas nenhuma busca roda. É assim que um
+    corte novo entra num relatório de uma hora sem custar outra hora.
+    """
+    caminho = Path(args.reemitir)
+    if not caminho.is_absolute():
+        caminho = config.RAIZ / caminho
+    rodadas, meta = avaliar.carregar_execucao(caminho)
+    print(f"reemitindo {caminho.with_suffix('').name}: "
+          f"{len(rodadas)} configurações × {len(rodadas[0].medidas):,} consultas, "
+          f"medidas em {meta.get('emitido_em', '?')}\n")
+    with db.conectar() as conn:
+        texto = avaliar.relatorio(
+            conn, rodadas, meta["versao"], k=meta["k"],
+            profundidade=meta["profundidade"], ano_inicial=meta["ano_inicial"],
+            total_recorte=meta.get("total_recorte"),
+            aquecimento=meta.get("aquecimento", 0),
+            reemitido_de=meta.get("emitido_em"),
+        )
+    print(texto)
+    _salvar_relatorio(texto, "fase2-avaliacao")
+    return 0
+
+
 # --------------------------------------------------------------------- parser
 
 def _opcoes_de_chunking(p) -> None:
@@ -595,6 +703,28 @@ def main(argv: list[str] | None = None) -> int:
     q.add_argument("--profundidade", type=int, default=busca_lexical.PROFUNDIDADE)
     _opcoes_de_chunking(q)
     q.set_defaults(func=cmd_avaliacao_teto)
+
+    p = sub.add_parser("avaliar", help="recall e MRR contra a Jurisprudência "
+                                       "Selecionada (§11)")
+    p.add_argument("--so-lexical", action="store_true",
+                   help="mede só a perna lexical; hoje é o único modo que existe")
+    p.add_argument("--so-vetorial", action="store_true",
+                   help="reservado para a etapa 6")
+    p.add_argument("--ano-inicial", type=int, default=None)
+    p.add_argument("--amostra", type=int, default=None,
+                   help="quantas teses medir; o padrão é o recorte inteiro")
+    p.add_argument("--configuracoes", default=None,
+                   help="'teto:limiar:termos' separadas por vírgula; a primeira é "
+                        "a referência. Padrão: avaliar.GRADE")
+    p.add_argument("--k", type=int, default=busca_lexical.K)
+    p.add_argument("--profundidade", type=int, default=busca_lexical.PROFUNDIDADE)
+    p.add_argument("--aquecer", type=int, default=50,
+                   help="consultas rodadas e descartadas antes de medir; 0 desliga")
+    p.add_argument("--reemitir", default=None, metavar="ARQUIVO",
+                   help="reemite o relatório de uma execução gravada (o .csv/.json "
+                        "ao lado do relatório), sem medir de novo")
+    _opcoes_de_chunking(p)
+    p.set_defaults(func=cmd_avaliar)
 
     p = sub.add_parser("lexemas", help="frequência de documento por lexema (P-5)")
     p.add_argument("--recalcular", action="store_true",
