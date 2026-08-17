@@ -5,7 +5,7 @@
 > Histórico de levas anteriores a "Onde parou": `git log`, [DECISOES.md](DECISOES.md).
 
 **Última atualização:** 2026-08-17 18:25
-**Commit:** (esta leva) — Fase 2 etapa 5: o serviço de embedding, medido no projeto
+**Commit:** cf4fd5c — Fase 2 etapa 5: o serviço de embedding, e a GPU entra no projeto
 
 ## Onde parou
 
