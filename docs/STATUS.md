@@ -5,7 +5,7 @@
 > Histórico de levas anteriores a "Onde parou": `git log`, [DECISOES.md](DECISOES.md).
 
 **Última atualização:** 2026-08-17 21:00
-**Commit:** (esta leva)
+**Commit:** e79014b — Fase 2 etapa 6: o corpus vira vetor, e a perna vetorial ordena melhor
 
 ## Onde parou
 
