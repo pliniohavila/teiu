@@ -4,8 +4,8 @@
 > Detalhe de fase concluída vive no plano da fase, não aqui.
 > Histórico de levas anteriores a "Onde parou": `git log`, [DECISOES.md](DECISOES.md).
 
-**Última atualização:** 2026-08-17 23:00
-**Commit:** bd18236 — docs: STATUS aponta para o commit desta leva (a etapa 7 ainda não foi commitada)
+**Última atualização:** 2026-08-17 23:54
+**Commit:** 48a10d1 — Fase 2 etapa 7: a fusão RRF bate as duas pernas e o teto do modelo
 
 ## Onde parou
 
