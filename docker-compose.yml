@@ -16,7 +16,16 @@ services:
       interval: 5s
       timeout: 5s
       retries: 10
-    shm_size: 1gb
+    # A construção **paralela** do índice HNSW aloca o `maintenance_work_mem`
+    # inteiro em memória compartilhada dinâmica, que no Docker é o `/dev/shm` do
+    # contêiner — 64 MB por padrão, 1 GB nesta configuração até a etapa 6 da
+    # Fase 2. Com 2 GB de `maintenance_work_mem` (§4 do plano) o `CREATE INDEX`
+    # morre com `could not resize shared memory segment ... No space left on
+    # device`, que é um erro de disco falando de RAM e não diz o que fazer.
+    # Precisa ser maior que o `maintenance_work_mem` que `./teiu indexar` pede.
+    # Quem não puder mexer aqui roda `./teiu indexar --workers 0`: a construção
+    # serial usa memória do próprio processo, não passa pelo /dev/shm.
+    shm_size: 3gb
 
 volumes:
   pgdata:

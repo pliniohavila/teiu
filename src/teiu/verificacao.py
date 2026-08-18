@@ -16,11 +16,20 @@ A etapa 3 acrescentou a atualidade da `lexema_df` (P-5), que é de outra naturez
 não é uma invariante de rastreabilidade, é o único sintoma de uma falha que de
 resto seria silenciosa — busca que responde bem depressa, escolhendo os termos
 errados porque a frequência que ela consultou é de um corpus que não existe mais.
+
+A etapa 6 acrescentou três da perna vetorial (§13, invariante 2), e as três são
+desse mesmo tipo: recorte de P-3 conferido em vez de declarado, um modelo por
+versão de chunking, e a cobertura do que foi embeddado. Nenhuma delas é sobre
+correção de dado — as chaves estrangeiras já garantem que todo vetor aponta para
+um chunk que existe. Elas são sobre o corpus vetorial ser o que o relatório da
+fase diz que ele é, porque uma tabela pela metade e um espaço vetorial misturado
+respondem consulta normalmente, com números piores e sem sintoma.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import Sequence
 
 BRANCOS = " \\t\\n\\r"
 
@@ -171,6 +180,75 @@ CHECAGENS = [
         """,
     ),
     Checagem(
+        "embedding fora de P-3",
+        "nenhum vetor pode existir para seção que a perna vetorial declarou não cobrir",
+        # §13, invariante 2, primeira metade. P-3 é uma **declaração** — "o
+        # QUORUM fica de fora" — e uma declaração sem conferência é intenção. Se
+        # um dia alguém rodar `./teiu embeddar` com outro recorte, ou mudar
+        # `SECOES_FORA` sem apagar o que já existe, o corpus vetorial deixa de
+        # ser o que o relatório da fase diz que ele é. Vale para as duas
+        # dimensões, porque as duas convivem (D-004).
+        """
+        SELECT (SELECT count(*) FROM chunk_embeddings_384 e
+                  JOIN acordao_chunks c ON c.id = e.chunk_id
+                 WHERE c.secao = ANY(%(fora)s))
+             + (SELECT count(*) FROM chunk_embeddings_768 e
+                  JOIN acordao_chunks c ON c.id = e.chunk_id
+                 WHERE c.secao = ANY(%(fora)s))
+        """,
+    ),
+    Checagem(
+        "vetores de uma versão só",
+        "o mesmo modelo não pode ter vetores de duas versões de chunking",
+        # A tabela de embeddings não tem coluna de versão — o `chunk_id` já é de
+        # uma versão só. Mas a etapa 8 vai pôr duas versões em `acordao_chunks`
+        # ao mesmo tempo, e se as duas forem embeddadas sob o mesmo rótulo de
+        # modelo elas passam a dividir o mesmo espaço vetorial e o mesmo índice
+        # HNSW: metade dos vizinhos de qualquer consulta viria do experimento
+        # errado. Não daria erro, daria recall pior — e a comparação entre as
+        # duas versões, que é a razão de ser da etapa 8, mediria a mistura.
+        """
+        SELECT count(*) FROM (
+          SELECT e.modelo, count(DISTINCT c.versao_pipeline) AS versoes
+            FROM chunk_embeddings_384 e
+            JOIN acordao_chunks c ON c.id = e.chunk_id
+           GROUP BY e.modelo
+          UNION ALL
+          SELECT e.modelo, count(DISTINCT c.versao_pipeline)
+            FROM chunk_embeddings_768 e
+            JOIN acordao_chunks c ON c.id = e.chunk_id
+           GROUP BY e.modelo) t
+         WHERE t.versoes > 1
+        """,
+    ),
+    Checagem(
+        "cobertura vetorial",
+        "chunks do recorte de P-3 sem vetor — rodada interrompida ou incompleta",
+        # §13, invariante 2, segunda metade — e é **aviso**, não falha, porque
+        # uma rodada interrompida é estado legítimo: a anti-junção de
+        # `./teiu embeddar` a retoma de onde parou. O que não pode acontecer é
+        # uma avaliação rodar sobre meia tabela sem ninguém saber, e este número
+        # é exatamente o que falta embeddar.
+        """
+        SELECT coalesce(sum(faltam), 0)::bigint FROM (
+          SELECT (SELECT count(*) FROM acordao_chunks c
+                   WHERE c.versao_pipeline = %(versao)s
+                     AND NOT (c.secao = ANY(%(fora)s))
+                     AND NOT EXISTS (SELECT 1 FROM chunk_embeddings_384 e
+                                      WHERE e.chunk_id = c.id
+                                        AND e.modelo = m.modelo)) AS faltam
+            FROM (SELECT DISTINCT modelo FROM chunk_embeddings_384) m
+          UNION ALL
+          SELECT (SELECT count(*) FROM acordao_chunks c
+                   WHERE c.versao_pipeline = %(versao)s
+                     AND NOT (c.secao = ANY(%(fora)s))
+                     AND NOT EXISTS (SELECT 1 FROM chunk_embeddings_768 e
+                                      WHERE e.chunk_id = c.id
+                                        AND e.modelo = m.modelo))
+            FROM (SELECT DISTINCT modelo FROM chunk_embeddings_768) m) t
+        """,
+    ),
+    Checagem(
         "acórdão sem seção",
         "acórdão carregado sem nenhuma seção é registro sem texto — não é erro, é aviso",
         """
@@ -180,17 +258,22 @@ CHECAGENS = [
     ),
 ]
 
-# A última é informativa: acórdão sem nenhum campo de texto existe no corpus.
-APENAS_AVISO = {"acórdão sem seção"}
+# Informativas, não falhas: acórdão sem nenhum campo de texto existe no corpus, e
+# uma rodada de embedding interrompida é estado legítimo — retomável por
+# construção.
+APENAS_AVISO = {"acórdão sem seção", "cobertura vetorial"}
 
 
-def verificar(conn, versao: str, maximo: int) -> tuple[list[tuple[str, int]], bool]:
+def verificar(
+    conn, versao: str, maximo: int, fora: Sequence[str] = ("QUORUM",)
+) -> tuple[list[tuple[str, int]], bool]:
     """Roda todas as checagens. Devolve os resultados e se passou."""
     resultados: list[tuple[str, int]] = []
     ok = True
     for checagem in CHECAGENS:
         with conn.cursor() as cur:
-            cur.execute(checagem.sql, {"versao": versao, "maximo": maximo})
+            cur.execute(checagem.sql, {"versao": versao, "maximo": maximo,
+                                       "fora": list(fora)})
             (quantidade,) = cur.fetchone()
         resultados.append((checagem.nome, quantidade))
         if quantidade and checagem.nome not in APENAS_AVISO:

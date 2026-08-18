@@ -47,7 +47,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Sequence
 
-from . import busca_lexical, config, metricas
+from . import busca_lexical, busca_vetorial, config, metricas
 from .busca_lexical import Configuracao
 
 # Os *k* em que o recall é reportado. O da fase é 20 — o último da lista —, e os
@@ -241,6 +241,12 @@ class Medida:
     termos: int = 0
     tentativas: int = 1
     so_comuns: bool = False
+    # Só a perna vetorial preenche: o tempo de transformar a consulta em vetor,
+    # que é do modelo e não do banco. Fica separado de `segundos` porque é
+    # `segundos` que se compara com a perna lexical — as duas medindo Postgres —
+    # e porque a etapa 5 mediu que este custo é 8,7 ms na placa e 23,3 ms na
+    # CPU, ou seja, muda com o hardware e não com a busca.
+    segundos_embedding: float = 0.0
 
     @property
     def posicao_trecho(self) -> int | None:
@@ -279,34 +285,143 @@ def acertos(
 
 @dataclass
 class Rodada:
-    """Uma configuração medida sobre a lista inteira de casos."""
+    """Uma configuração medida sobre a lista inteira de casos.
 
-    config: Configuracao
+    `config` é a da perna lexical ou a de `busca_vetorial`, e as duas cabem aqui
+    de propósito: é o que põe a rodada da etapa 6 e a rodada gravada da etapa 4
+    na mesma tabela de resultados, vistas pelo mesmo `resumir` e pareadas pelo
+    mesmo McNemar. Uma perna que se medisse com código próprio se compararia
+    consigo mesma.
+    """
+
+    config: object
     medidas: list[Medida] = field(default_factory=list)
     segundos: float = 0.0
+    de_arquivo: str = ""      # quando a rodada foi relida em vez de medida
+
+    @property
+    def perna(self) -> str:
+        return getattr(self.config, "perna", "lexical")
 
     @property
     def rotulo(self) -> str:
+        if self.perna != "lexical":
+            return self.config.rotulo
         return ROTULOS.get(
             (self.config.teto, self.config.limiar, self.config.termos), ""
         )
 
     @property
     def descricao(self) -> str:
+        if self.perna != "lexical":
+            return self.config.descricao
         limiar = ("sem limiar" if self.config.limiar >= 1
                   else f"limiar {self.config.limiar:.1%}".replace(".0%", "%"))
         teto = f"teto {self.config.teto:,}" if self.config.teto else "sem teto"
         return f"{limiar}, {self.config.termos} termos, {teto}"
 
 
+def uma_busca(
+    conn,
+    configuracao,
+    versao: str,
+    profundidade: int = busca_lexical.PROFUNDIDADE,
+    embeddador=None,
+    total_chunks: int | None = None,
+):
+    """Devolve a função que mede **uma** consulta na perna de `configuracao`.
+
+    As duas pernas produzem a mesma `Medida`, e é isso que faz o laço, o
+    aquecimento, os cortes de §11 e o pareamento de McNemar serem código único.
+    O que muda entre elas cabe nesta função.
+    """
+    if getattr(configuracao, "perna", "lexical") == "vetorial":
+        if embeddador is None:
+            raise ValueError("a perna vetorial precisa de um embeddador")
+
+        def medir(caso: Caso) -> Medida:
+            busca = busca_vetorial.buscar(
+                conn, caso.enunciado, embeddador=embeddador, versao=versao,
+                modelo=configuracao.modelo, k=profundidade,
+                ef_search=configuracao.ef_search,
+            )
+            lista = busca.acordaos
+            posicoes, por_secao = acertos(busca.trechos, caso)
+            return Medida(
+                caso=caso,
+                posicao_acordao=metricas.posicao(lista, {caso.acordao_id}),
+                posicoes_trecho=posicoes,
+                por_secao=por_secao,
+                segundos=busca.segundos,
+                segundos_embedding=busca.segundos_embedding,
+                # A perna vetorial não tem "candidatos": o índice não casa e
+                # depois ranqueia, ele devolve os k mais próximos. O que se lê é
+                # a profundidade, sempre — e é por isso que a coluna sai igual em
+                # toda linha, e não porque alguém esqueceu de preenchê-la.
+                candidatos=len(busca.trechos),
+                trechos=len(busca.trechos),
+                acordaos=len(lista),
+            )
+        return medir
+
+    if total_chunks is None:
+        total_chunks = busca_lexical.total_chunks_da_df(conn, versao)
+
+    def medir(caso: Caso) -> Medida:
+        busca = busca_lexical.buscar(
+            conn, caso.enunciado, versao=versao, teto=configuracao.teto,
+            k=profundidade, limiar=configuracao.limiar,
+            quantos_termos=configuracao.termos, total_chunks=total_chunks,
+        )
+        lista = busca.acordaos
+        posicoes, por_secao = acertos(busca.trechos, caso)
+        return Medida(
+            caso=caso,
+            posicao_acordao=metricas.posicao(lista, {caso.acordao_id}),
+            posicoes_trecho=posicoes,
+            por_secao=por_secao,
+            segundos=busca.segundos,
+            candidatos=busca.candidatos,
+            trechos=len(busca.trechos),
+            acordaos=len(lista),
+            termos=len(busca.selecao.escolhidos),
+            tentativas=busca.tentativas,
+            so_comuns=busca.selecao.so_comuns,
+        )
+    return medir
+
+
+@dataclass
+class Aquecimento:
+    """As consultas descartadas antes de medir — e a latência delas.
+
+    Elas eram lixo na etapa 4 e deixam de ser aqui: §7 do plano pede que a perna
+    vetorial seja medida **com cache frio e quente**, reportando as duas, porque
+    o índice HNSW não cabe no `shared_buffers` e a latência dele é de I/O
+    aleatório. O aquecimento já é a medida fria — só faltava não jogá-la fora.
+    """
+
+    quantas: int = 0
+    latencias: list[float] = field(default_factory=list)
+
+    @property
+    def mediana(self) -> float:
+        return metricas.percentil(self.latencias, 0.5) if self.latencias else 0.0
+
+    @property
+    def p95(self) -> float:
+        return metricas.percentil(self.latencias, 0.95) if self.latencias else 0.0
+
+
 def aquecer(
     conn,
     casos_: Sequence[Caso],
-    configuracao: Configuracao,
+    configuracao,
     versao: str,
     quantas: int = 50,
     profundidade: int = busca_lexical.PROFUNDIDADE,
-) -> int:
+    embeddador=None,
+) -> Aquecimento:
     """Consultas rodadas e jogadas fora, só para o banco esquentar.
 
     Sem isso a coluna de latência mede o disco, não a busca: medido nesta
@@ -321,56 +436,35 @@ def aquecer(
     são 2% de uma rodada completa.
     """
     quantas = min(quantas, len(casos_))
-    total_chunks = busca_lexical.total_chunks_da_df(conn, versao)
+    medir = uma_busca(conn, configuracao, versao, profundidade, embeddador)
+    resultado = Aquecimento(quantas=quantas)
     for caso in casos_[:quantas]:
-        busca_lexical.buscar(
-            conn, caso.enunciado, versao=versao, teto=configuracao.teto,
-            k=profundidade, limiar=configuracao.limiar,
-            quantos_termos=configuracao.termos, total_chunks=total_chunks,
-        )
-    return quantas
+        resultado.latencias.append(medir(caso).segundos)
+    return resultado
 
 
 def rodar(
     conn,
     casos_: Sequence[Caso],
-    configuracao: Configuracao,
+    configuracao,
     versao: str,
     k: int = busca_lexical.K,
     profundidade: int = busca_lexical.PROFUNDIDADE,
     silencioso: bool = False,
     rotulo: str = "",
+    embeddador=None,
 ) -> Rodada:
-    """A perna lexical sobre cada consulta, uma configuração, uma passada."""
-    total_chunks = busca_lexical.total_chunks_da_df(conn, versao)
+    """Uma perna sobre cada consulta, uma configuração, uma passada."""
     rodada = Rodada(config=configuracao)
+    medir = uma_busca(conn, configuracao, versao, profundidade, embeddador)
     inicio = time.monotonic()
 
     for ordem, caso in enumerate(casos_, start=1):
-        busca = busca_lexical.buscar(
-            conn, caso.enunciado, versao=versao, teto=configuracao.teto,
-            k=profundidade, limiar=configuracao.limiar,
-            quantos_termos=configuracao.termos, total_chunks=total_chunks,
-        )
-        lista = busca.acordaos
-        posicoes, por_secao = acertos(busca.trechos, caso)
-        rodada.medidas.append(Medida(
-            caso=caso,
-            posicao_acordao=metricas.posicao(lista, {caso.acordao_id}),
-            posicoes_trecho=posicoes,
-            por_secao=por_secao,
-            segundos=busca.segundos,
-            candidatos=busca.candidatos,
-            trechos=len(busca.trechos),
-            acordaos=len(lista),
-            termos=len(busca.selecao.escolhidos),
-            tentativas=busca.tentativas,
-            so_comuns=busca.selecao.so_comuns,
-        ))
+        rodada.medidas.append(medir(caso))
         if not silencioso and ordem % 100 == 0:
             decorrido = time.monotonic() - inicio
             falta = decorrido / ordem * (len(casos_) - ordem)
-            print(f"    [{rotulo or configuracao.rotulo}] {ordem:,}/{len(casos_):,} "
+            print(f"    [{rotulo or rodada.rotulo}] {ordem:,}/{len(casos_):,} "
                   f"— {decorrido / 60:,.1f} min, faltam ~{falta / 60:,.0f} min",
                   flush=True)
 
@@ -473,8 +567,14 @@ def discordancias(
     O pareamento é conferido em vez de suposto: duas listas fora de ordem dariam
     um z perfeitamente formatado e sem sentido nenhum, comparando a consulta de
     uma tese com a resposta de outra.
+
+    A comparação é por `str` porque as duas rodadas podem não ter vindo do mesmo
+    lugar: uma medida agora traz `UUID` do banco, e uma relida de um `.csv` traz
+    texto. Comparar os objetos crus faria toda comparação entre uma rodada nova e
+    uma gravada — que é exatamente o que a etapa 6 faz contra a etapa 4 — falhar
+    dizendo que as consultas são outras.
     """
-    if [m.caso.tese_id for m in referencia] != [m.caso.tese_id for m in outra]:
+    if [str(m.caso.tese_id) for m in referencia] != [str(m.caso.tese_id) for m in outra]:
         raise ValueError(
             "as duas rodadas não viram as mesmas consultas na mesma ordem; "
             "McNemar pareado não se aplica"
@@ -548,8 +648,36 @@ CABECALHO_CSV = (
     "cfg", "configuracao", "tese_id", "acordao_id", "colegiado", "secoes_gold",
     "chunks_acordao", "chunks_de_ouro", "pos_acordao", "posicoes_trecho",
     "por_secao", "segundos", "candidatos", "trechos", "acordaos", "termos",
-    "tentativas", "so_comuns",
+    "tentativas", "so_comuns", "segundos_embedding",
 )
+
+
+def _spec_da_config(rodada: Rodada, indice: int) -> dict:
+    """Como a configuração de uma rodada é gravada no `.json`.
+
+    Cada perna grava os seus parâmetros e nomeia a perna. A leitura é por nome —
+    e não por posição ou por adivinhação de campo —, para que um `.json` da
+    etapa 4 continue voltando inteiro depois de a etapa 6 acrescentar campos que
+    ele não tem.
+    """
+    comum = {"cfg": chr(65 + indice), "perna": rodada.perna,
+             "segundos": round(rodada.segundos, 3), "consultas": len(rodada.medidas)}
+    if rodada.perna == "vetorial":
+        return {**comum, "modelo": rodada.config.modelo,
+                "ef_search": rodada.config.ef_search,
+                "indice": rodada.config.indice}
+    return {**comum, "limiar": rodada.config.limiar,
+            "termos": rodada.config.termos, "teto": rodada.config.teto}
+
+
+def _config_do_spec(spec: dict):
+    if spec.get("perna", "lexical") == "vetorial":
+        return busca_vetorial.Configuracao(
+            modelo=spec["modelo"], ef_search=spec["ef_search"],
+            indice=spec.get("indice"),
+        )
+    return Configuracao(teto=spec["teto"], limiar=spec["limiar"],
+                        termos=spec["termos"])
 
 
 def salvar_execucao(rodadas: Sequence[Rodada], destino: Path, meta: dict) -> Path:
@@ -569,16 +697,12 @@ def salvar_execucao(rodadas: Sequence[Rodada], destino: Path, meta: dict) -> Pat
                     " ".join(f"{s}:{p}" for s, p in sorted(m.por_secao.items())),
                     f"{m.segundos:.4f}", m.candidatos, m.trechos, m.acordaos,
                     m.termos, m.tentativas, int(m.so_comuns),
+                    f"{m.segundos_embedding:.4f}",
                 ))
     destino.with_suffix(".json").write_text(
         json.dumps({
             **meta,
-            "configuracoes": [
-                {"cfg": chr(65 + i), "limiar": r.config.limiar,
-                 "termos": r.config.termos, "teto": r.config.teto,
-                 "segundos": round(r.segundos, 3), "consultas": len(r.medidas)}
-                for i, r in enumerate(rodadas)
-            ],
+            "configuracoes": [_spec_da_config(r, i) for i, r in enumerate(rodadas)],
         }, indent=2, ensure_ascii=False, default=str),
         encoding="utf-8",
     )
@@ -597,9 +721,9 @@ def carregar_execucao(destino: Path) -> tuple[list[Rodada], dict]:
     por_cfg: dict[str, Rodada] = {}
     for spec in meta["configuracoes"]:
         por_cfg[spec["cfg"]] = Rodada(
-            config=Configuracao(teto=spec["teto"], limiar=spec["limiar"],
-                                termos=spec["termos"]),
+            config=_config_do_spec(spec),
             segundos=spec["segundos"],
+            de_arquivo=base.name,
         )
 
     with base.with_suffix(".csv").open(encoding="utf-8", newline="") as f:
@@ -626,6 +750,9 @@ def carregar_execucao(destino: Path) -> tuple[list[Rodada], dict]:
                 termos=int(linha["termos"]),
                 tentativas=int(linha["tentativas"]),
                 so_comuns=linha["so_comuns"] == "1",
+                # A coluna nasceu na etapa 6; um CSV da etapa 4 não a tem, e
+                # relê inteiro sem ela.
+                segundos_embedding=float(linha.get("segundos_embedding") or 0.0),
             ))
     return [por_cfg[spec["cfg"]] for spec in meta["configuracoes"]], meta
 
@@ -659,6 +786,25 @@ def cabecalho(conn, versao: str, ano_inicial: int | None = None) -> dict:
     dados["gabarito"] = (
         (procedencia(conn, url, caminho_de(url)) or {}) if url else {}
     )
+
+    # A perna vetorial carimba o que muda o resultado dela: qual modelo, quantos
+    # vetores, e se existe índice. As três coisas são invisíveis na resposta —
+    # uma tabela pela metade e uma busca sem índice devolvem listas plausíveis.
+    from . import busca_vetorial as bv
+    from . import embedding as emb
+
+    modelo = config.MODELO_EMBEDDING
+    no_recorte = emb.chunks_a_embeddar(conn, versao)
+    vetores = bv.quantos_vetores(conn, modelo)
+    dados["vetores"] = {
+        "modelo": modelo,
+        "dimensao": emb.MODELOS[modelo].dimensao if modelo in emb.MODELOS else 0,
+        "vetores": vetores,
+        "recorte": no_recorte,
+        "completo": vetores >= no_recorte,
+        "indice": bv.existe_indice(conn, modelo),
+        "fora": list(emb.SECOES_FORA),
+    }
     return dados
 
 
@@ -687,8 +833,9 @@ def relatorio(
     profundidade: int = busca_lexical.PROFUNDIDADE,
     ano_inicial: int | None = None,
     total_recorte: int | None = None,
-    aquecimento: int = 0,
+    aquecimento: Aquecimento | int = 0,
     reemitido_de: object = None,
+    titulo: str = "",
 ) -> str:
     dados = cabecalho(conn, versao, ano_inicial)
     df = dados["df"]
@@ -697,11 +844,17 @@ def relatorio(
     medidas = principal.medidas
     resumo = resumir(medidas, k)
     sem_gold = [m for m in medidas if not m.caso.tem_gold]
+    if isinstance(aquecimento, int):
+        aquecimento = Aquecimento(quantas=aquecimento)
+    vetoriais = [r for r in rodadas if r.perna == "vetorial"]
 
     linhas = [
         "=" * 104,
-        "FASE 2 · ETAPA 4 — A RÉGUA: RECALL DA PERNA LEXICAL SOBRE O RECORTE INTEIRO"
-        f"  {datetime.now():%Y-%m-%d %H:%M}",
+        (titulo or ("FASE 2 · ETAPA 6 — A PERNA VETORIAL, SOZINHA, CONTRA A RÉGUA"
+                    if vetoriais else
+                    "FASE 2 · ETAPA 4 — A RÉGUA: RECALL DA PERNA LEXICAL SOBRE O "
+                    "RECORTE INTEIRO"))
+        + f"  {datetime.now():%Y-%m-%d %H:%M}",
         "=" * 104,
         "",
         "Cabeçalho obrigatório (§11)",
@@ -721,11 +874,37 @@ def relatorio(
         + f" teses do recorte {dados['recorte']}+ com acórdão casado",
         f"  com gold de trecho .. {resumo.com_gold:,}  "
         f"({len(sem_gold):,} sem — D-029, fora do denominador de trecho)",
-        f"  aquecimento ......... {aquecimento:,} consultas rodadas e descartadas "
-        "antes de medir (cache de página)",
-        "  modelo · dimensão ... —  (perna vetorial: etapa 6)",
-        "  precisão ............ —  (fp16/fp32: etapa 5)",
-        "  recorte de P-3 ...... —  (a perna lexical cobre todas as seções)",
+        f"  aquecimento ......... {aquecimento.quantas:,} consultas rodadas e "
+        "descartadas antes de medir (cache de página)"
+        + (f" — mediana fria {aquecimento.mediana:.2f}s, p95 {aquecimento.p95:.2f}s"
+           if aquecimento.latencias else ""),
+    ]
+    if vetoriais:
+        vetor = dados["vetores"]
+        indice = vetor["indice"] or (
+            "AUSENTE — busca exata por varredura; a latência não é a do sistema"
+        )
+        linhas += [
+            f"  modelo · dimensão ... {vetor['modelo']} — {vetor['dimensao']} dim, "
+            "halfvec (P-1/§2.6)",
+            f"  vetores no banco .... {vetor['vetores']:,} de "
+            f"{vetor['recorte']:,} chunks do recorte de P-3"
+            + ("" if vetor["completo"] else "  !! COBERTURA INCOMPLETA"),
+            f"  índice .............. {indice}",
+            "  ef_search ........... "
+            + ", ".join(str(r.config.ef_search) for r in vetoriais)
+            + f"  (efetivo; o piso é o próprio k de leitura, {profundidade})",
+            "  recorte de P-3 ...... corpus menos "
+            + ", ".join(vetor["fora"])
+            + " — a perna lexical continua cobrindo tudo",
+        ]
+    else:
+        linhas += [
+            "  modelo · dimensão ... —  (perna vetorial: etapa 6)",
+            "  precisão ............ —  (fp16/fp32: etapa 5)",
+            "  recorte de P-3 ...... —  (a perna lexical cobre todas as seções)",
+        ]
+    linhas += [
         "  fusão ............... —  pesos —, k —, ef_search —  (etapa 7)",
         f"  recall medido em .... k = {k} acórdãos distintos, "
         f"profundidade de {profundidade} trechos por consulta",
@@ -741,13 +920,23 @@ def relatorio(
         "Configurações medidas, sobre exatamente as mesmas consultas",
     ]
     for indice, rodada in enumerate(rodadas):
-        marca = "  <- a régua da fase" if not indice else ""
+        if rodada.de_arquivo:
+            # Uma rodada relida do disco não foi medida agora, e dizer isso é o
+            # que separa "comparação pareada" de "comparação com um número de
+            # outro lugar". As consultas são as mesmas, na mesma ordem — é o que
+            # `discordancias` confere antes de aplicar McNemar —, mas o banco
+            # estava em outro estado e a latência é de outra tarde.
+            marca = f"  <- relida de {rodada.de_arquivo}, não medida agora"
+        elif not indice:
+            marca = "  <- a rodada desta etapa"
+        else:
+            marca = ""
         linhas.append(f"  {chr(65 + indice)} · {rodada.descricao}"
                       f"{f' ({rodada.rotulo})' if rodada.rotulo else ''}"
-                      f"{marca}")
+                      f" · perna {rodada.perna}{marca}")
     linhas += [
         "",
-        "Resultado — acórdão à esquerda, trecho à direita, latência da perna lexical",
+        "Resultado — acórdão à esquerda, trecho à direita, latência do Postgres",
         _cabecalho_metricas(KS, k),
     ]
     for indice, rodada in enumerate(rodadas):
@@ -823,29 +1012,65 @@ def relatorio(
         if subconjunto:
             linhas.append(_linha_metricas(nome, resumir(subconjunto, k)))
 
-    linhas += [
-        "",
-        "Comportamento da perna lexical — o que cada configuração de fato procurou",
-        f"  {'':<22} {'termos':>7} {'candidat':>9} {'rasas':>6} {'vazias':>7}"
-        f" {'reintro':>8} {'comuns':>7} {'minutos':>8}",
-    ]
-    for indice, rodada in enumerate(rodadas):
-        parcial = resumir(rodada.medidas, k)
-        termos = metricas.percentil([m.termos for m in rodada.medidas], 0.5)
-        linhas.append(
-            f"  {(chr(65 + indice) + ' · ' + (rodada.rotulo or rodada.descricao))[:22]:<22}"
-            f" {termos:>7.0f} {parcial.candidatos:>9,.0f} {parcial.rasas:>6,}"
-            f" {parcial.vazias:>7,} {parcial.reintroduzidas:>8,}"
-            f" {parcial.so_comuns:>7,} {rodada.segundos / 60:>8,.1f}"
-        )
-    linhas += [
-        "  termos ...... mediana dos lexemas que sobraram da seleção por raridade",
-        "  candidat .... mediana do conjunto que chega ao ranqueamento",
-        f"  rasas ....... menos de {k} acórdãos distintos em {profundidade} trechos",
-        "  reintro ..... precisaram reintroduzir termos da reserva (P-5, passo 6)",
-        "  comuns ...... nenhum termo abaixo do limiar; banda em torno do mais raro",
-        "",
-    ]
+    lexicais = [(i, r) for i, r in enumerate(rodadas) if r.perna == "lexical"]
+    if lexicais:
+        linhas += [
+            "",
+            "Comportamento da perna lexical — o que cada configuração de fato procurou",
+            f"  {'':<22} {'termos':>7} {'candidat':>9} {'rasas':>6} {'vazias':>7}"
+            f" {'reintro':>8} {'comuns':>7} {'minutos':>8}",
+        ]
+        for indice, rodada in lexicais:
+            parcial = resumir(rodada.medidas, k)
+            termos = metricas.percentil([m.termos for m in rodada.medidas], 0.5)
+            linhas.append(
+                f"  {(chr(65 + indice) + ' · ' + (rodada.rotulo or rodada.descricao))[:22]:<22}"
+                f" {termos:>7.0f} {parcial.candidatos:>9,.0f} {parcial.rasas:>6,}"
+                f" {parcial.vazias:>7,} {parcial.reintroduzidas:>8,}"
+                f" {parcial.so_comuns:>7,} {rodada.segundos / 60:>8,.1f}"
+            )
+        linhas += [
+            "  termos ...... mediana dos lexemas que sobraram da seleção por raridade",
+            "  candidat .... mediana do conjunto que chega ao ranqueamento",
+            f"  rasas ....... menos de {k} acórdãos distintos em {profundidade} trechos",
+            "  reintro ..... precisaram reintroduzir termos da reserva (P-5, passo 6)",
+            "  comuns ...... nenhum termo abaixo do limiar; banda em torno do mais raro",
+            "",
+        ]
+
+    if vetoriais:
+        linhas += [
+            "",
+            "Comportamento da perna vetorial — onde o tempo foi, e quanto o índice",
+            "de fato entregou",
+            f"  {'':<22} {'trechos':>8} {'acórdãos':>9} {'rasas':>6}"
+            f" {'banco md':>9} {'embed md':>9} {'minutos':>8}",
+        ]
+        for indice, rodada in enumerate(rodadas):
+            if rodada.perna != "vetorial":
+                continue
+            parcial = resumir(rodada.medidas, k)
+            trechos = metricas.percentil([m.trechos for m in rodada.medidas], 0.5)
+            acordaos = metricas.percentil([m.acordaos for m in rodada.medidas], 0.5)
+            embed = metricas.percentil(
+                [m.segundos_embedding for m in rodada.medidas], 0.5
+            )
+            linhas.append(
+                f"  {(chr(65 + indice) + ' · ' + (rodada.rotulo or rodada.descricao))[:22]:<22}"
+                f" {trechos:>8,.0f} {acordaos:>9,.0f} {parcial.rasas:>6,}"
+                f" {parcial.mediana * 1000:>8,.0f}ms {embed * 1000:>8,.1f}ms"
+                f" {rodada.segundos / 60:>8,.1f}"
+            )
+        linhas += [
+            f"  trechos ..... mediana dos chunks devolvidos; o pedido é {profundidade}",
+            "                menos que isso é `ef_search` curto ou tabela incompleta",
+            f"  rasas ....... menos de {k} acórdãos distintos em {profundidade} trechos",
+            "                — um acórdão grande ocupa a lista inteira com ele mesmo",
+            "  banco md .... mediana só do Postgres (a coluna comparável com a lexical)",
+            "  embed md .... mediana só do modelo: a consulta virando vetor. Custo de",
+            "                hardware, não de busca — 8,7 ms na placa, 23,3 ms na CPU",
+            "",
+        ]
 
     metades = _latencia_por_metade(medidas)
     if metades:
@@ -869,6 +1094,19 @@ def relatorio(
                 f"acórdão na posição {posicao}"
             )
         linhas.append("")
+
+    if vetoriais and len(rodadas) > 1:
+        linhas += [
+            "A pergunta da etapa 6, e por que ela não é sobre recall@20",
+            "  A etapa 4 achou que 73% dos acórdãos certos já estão no que a perna",
+            "  lexical traz, mal ordenados (D-031). Uma perna que recupere menos e",
+            "  ordene melhor não é pior para a fusão — é complementar, e é isso que",
+            "  MRR e nDCG@10 medem. Recall@20 sozinho responde à pergunta errada.",
+            "  E a linha que importa para a etapa 7 não está em nenhuma coluna acima:",
+            "  é quantas teses **uma** perna acha e a outra não — a tabela de McNemar",
+            "  já a traz, em 'perdeu' e 'ganhou'.",
+            "",
+        ]
 
     linhas += [
         "O que este número é, e o que ele não é",
@@ -916,7 +1154,14 @@ def total_do_recorte(conn, ano_inicial: int | None = None) -> int:
 
 
 def embeddings_existem(conn) -> bool:
-    """Se a perna vetorial tem material — o que separa a etapa 4 da etapa 7."""
+    """Se qualquer perna vetorial tem material, em qualquer dimensão.
+
+    A etapa 6 passou a perguntar isso com mais precisão — quantos vetores
+    **deste** modelo, contra quantos chunks o recorte de P-3 tem
+    (`cabecalho`) —, porque "existe alguma coisa" não distingue tabela cheia de
+    tabela pela metade. Esta continua servindo à pergunta grossa: dá para pedir
+    fusão, ou a etapa 6 ainda não rodou?
+    """
     with conn.cursor() as cur:
         for tabela in ("chunk_embeddings_384", "chunk_embeddings_768"):
             cur.execute(f"SELECT EXISTS (SELECT 1 FROM {tabela})")

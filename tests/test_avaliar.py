@@ -33,7 +33,8 @@ def _trecho(acordao="A", escore=1.0, secao_id="s1", ini=0, fim=100):
 
 
 def _medida(**kwargs) -> avaliar.Medida:
-    caso = kwargs.pop("caso", _caso())
+    tese = kwargs.pop("tese_id", None)
+    caso = kwargs.pop("caso", _caso() if tese is None else _caso(tese=tese))
     return avaliar.Medida(caso=caso, **kwargs)
 
 
@@ -254,6 +255,92 @@ def test_execucao_gravada_reemite_o_mesmo_relatorio(tmp_path):
     assert avaliar.recall_por_secao(grupos["VOTO"], "VOTO", 5) == 1.0
     assert [m.caso.tamanho for m in relidas.medidas] == ["41+ chunks", "0–4 chunks"]
     assert relidas.medidas[1].so_comuns and relidas.medidas[1].tentativas == 2
+
+
+def test_execucao_vetorial_grava_e_volta_com_os_parametros_da_perna(tmp_path):
+    """A perna é gravada por nome, e cada uma grava os seus parâmetros. Sem
+    isso, reler uma execução da etapa 6 devolveria uma configuração lexical com
+    campos inventados — e o relatório mentiria sobre o que foi medido."""
+    from teiu import busca_vetorial
+
+    rodada = avaliar.Rodada(
+        config=busca_vetorial.Configuracao(
+            modelo="intfloat/multilingual-e5-small", ef_search=300),
+        segundos=90.0,
+        medidas=[avaliar.Medida(
+            caso=_caso("t1", "A", [_faixa("VOTO", "sv")], chunks=8, de_ouro=2),
+            posicao_acordao=2, posicoes_trecho=(4,), por_secao={"VOTO": 4},
+            segundos=0.11, segundos_embedding=0.009, candidatos=300,
+            trechos=300, acordaos=180,
+        )],
+    )
+    destino = tmp_path / "vetorial.txt"
+    avaliar.salvar_execucao([rodada], destino, {"versao": "v", "k": 20})
+
+    (relida,), _ = avaliar.carregar_execucao(destino.with_suffix(".csv"))
+    assert relida.perna == "vetorial"
+    assert relida.config.modelo == "intfloat/multilingual-e5-small"
+    assert relida.config.ef_search == 300
+    assert relida.medidas[0].segundos_embedding == 0.009
+    assert relida.de_arquivo == "vetorial"
+
+
+def test_execucao_da_etapa_4_volta_inteira_sem_a_coluna_nova(tmp_path):
+    """A coluna `segundos_embedding` nasceu na etapa 6. O CSV de 76 minutos da
+    etapa 4 não a tem, e continua sendo o pareamento da etapa 6 — se ele
+    deixasse de voltar, a comparação custaria outra rodada."""
+    destino = tmp_path / "etapa4.txt"
+    destino.with_suffix(".json").write_text(
+        '{"versao": "v", "k": 20, "configuracoes": [{"cfg": "A", "limiar": 0.01,'
+        ' "termos": 10, "teto": null, "segundos": 1.0, "consultas": 1}]}',
+        encoding="utf-8",
+    )
+    destino.with_suffix(".csv").write_text(
+        "cfg,configuracao,tese_id,acordao_id,colegiado,secoes_gold,"
+        "chunks_acordao,chunks_de_ouro,pos_acordao,posicoes_trecho,por_secao,"
+        "segundos,candidatos,trechos,acordaos,termos,tentativas,so_comuns\n"
+        "A,x,t1,a1,Plenário,VOTO,10,2,3,4,VOTO:4,0.25,1000,300,150,7,1,0\n",
+        encoding="utf-8",
+    )
+    (relida,), _ = avaliar.carregar_execucao(destino.with_suffix(".csv"))
+    assert relida.perna == "lexical"
+    assert relida.medidas[0].posicao_acordao == 3
+    assert relida.medidas[0].segundos_embedding == 0.0
+
+
+def test_mcnemar_pareia_rodada_nova_com_rodada_relida_do_disco():
+    """A comparação da etapa 6 é entre uma rodada medida agora — `tese_id` vem do
+    banco como UUID — e a rodada gravada da etapa 4, cujo `tese_id` voltou do CSV
+    como texto. Comparar os objetos crus reprovaria o pareamento e mataria a
+    única comparação que a etapa existe para fazer."""
+    import uuid
+
+    ids = [uuid.uuid4() for _ in range(3)]
+    nova = [_medida(posicao_acordao=p, tese_id=i)
+            for p, i in zip((1, None, 5), ids)]
+    relida = [_medida(posicao_acordao=p, tese_id=str(i))
+              for p, i in zip((None, 2, 5), ids)]
+    perdidas, ganhas = avaliar.discordancias(nova, relida, k=20)
+    assert (perdidas, ganhas) == (1, 1)
+
+
+def test_mcnemar_recusa_listas_que_nao_sao_as_mesmas_consultas():
+    a = [_medida(posicao_acordao=1, tese_id="t1")]
+    b = [_medida(posicao_acordao=1, tese_id="t2")]
+    with pytest.raises(ValueError, match="mesmas consultas"):
+        avaliar.discordancias(a, b, k=20)
+
+
+def test_o_aquecimento_deixou_de_ser_lixo_e_virou_a_medida_fria():
+    """§7 pede a perna vetorial medida com cache frio **e** quente. O frio já
+    estava sendo rodado desde a etapa 4 — e jogado fora."""
+    aquecimento = avaliar.Aquecimento(quantas=3, latencias=[3.0, 1.0, 0.5])
+    assert aquecimento.mediana == 1.0
+    assert aquecimento.p95 == 3.0
+
+
+def test_aquecimento_sem_latencia_nao_inventa_mediana():
+    assert avaliar.Aquecimento(quantas=0).mediana == 0.0
 
 
 def resumos(rodada: avaliar.Rodada) -> tuple:

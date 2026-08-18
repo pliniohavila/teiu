@@ -847,3 +847,87 @@ jurisprudência do TCU é a etapa 6, contra os 39,7% de [D-031](#d-031).
 local, sem chamada de rede no caminho da busca — continua inteira, e ficou mais forte: a consulta embedda
 em **8,7 ms** na GPU e 23,3 ms na CPU, então a API pode deixar a placa livre e ainda assim não pagar nada
 perto do que gasta no Postgres.
+
+---
+
+## D-033 — 2026-08-17 20:55 — O corpus vira vetor; a perna vetorial ordena melhor do que a lexical, e o índice cobra por isso · vigente
+
+Implementa a **etapa 6 de §15** de [plano-fase-2.md](plano-fase-2.md). Módulos
+[`src/teiu/embeddar.py`](../src/teiu/embeddar.py) e
+[`src/teiu/busca_vetorial.py`](../src/teiu/busca_vetorial.py), os comandos `./teiu embeddar`,
+`./teiu indexar`, `./teiu buscar --vetorial` e `./teiu avaliar --so-vetorial`, e três invariantes novas em
+`./teiu verificar`. Números completos em [§18](plano-fase-2.md).
+
+**Contexto.** A etapa 5 entregou o serviço que transforma texto em vetor e mediu que ele faz 258 chunks/s
+na placa ([D-032](#d-032)). Faltava a pergunta que ele existe para responder: **o modelo recupera
+jurisprudência do TCU?** A régua já existia — 39,7% de recall@20, MRR de 0,137 ([D-031](#d-031)) — e a
+etapa 4 tinha reposicionado a pergunta: como 73% dos acórdãos certos já estão no que a perna lexical traz,
+mal ordenados, o que a perna vetorial precisa provar não é achar o que falta, é **ordenar o que já vem**.
+
+**Decisão.**
+
+1. **O corpus inteiro do recorte de P-3 está embeddado em 384 dimensões** — 1.195.698 chunks, `halfvec`,
+   `fp16` na placa, 1 h 21 min. A escrita é por `COPY` em lotes de 512, com a **lista de trabalho fechada
+   antes da primeira escrita** ([D-025](#d-025) vale aqui palavra por palavra), a trava de
+   [D-024](#d-024), e `SIGINT` que termina o lote corrente. Retomar não é funcionalidade, é consequência:
+   a anti-junção contra a tabela de destino é a retomada.
+2. **O índice HNSW é criado por comando, fora da migração**, parcial por modelo, com
+   `maintenance_work_mem` elevado só na sessão. `m = 16`, `ef_construction = 64`: 2 min 55 s e 1.331 MB.
+3. **`ef_search` nunca fica abaixo do `k` pedido.** A avaliação lê 300 trechos e o padrão do pgvector é 40:
+   sem o piso, a perna devolveria uma lista curta e o número apareceria como "a perna vetorial recupera
+   pouco". O efetivo — não o pedido — é o que fica gravado na execução.
+4. **A rodada de avaliação pareia com execuções já gravadas** (`--contra`), em vez de remedir. A execução
+   da etapa 4 viu exatamente as mesmas 2.423 consultas na mesma ordem, e o pareamento é **conferido** antes
+   de McNemar ser aplicado. Foi isso que permitiu comparar três configurações sem gastar mais 76 minutos.
+5. **`./teiu embeddar` confere a ida e volta ao banco antes de dizer que terminou**, reembeddando uma
+   amostra do que acabou de escrever.
+
+**Por quê a conferência de ida e volta existe, e por que ela não é paranoia.** Um laço em lote que embaralhe
+IDs e vetores produz um banco inteiro plausível e errado: todo chunk com um vetor da dimensão certa,
+apontando para o texto de outro. **Nenhuma invariante do banco pega isso** — as chaves estrangeiras estão
+todas corretas, a contagem bate, a cobertura por seção bate. A busca funcionaria, devolveria resultados, e
+o recall seria ruído. A única conferência possível é semântica: reembeddar e verificar que o vetor guardado
+de cada chunk é o mais próximo do vetor do texto **dele**. Deu **zero deslocados** em 512.
+
+**O que a etapa mediu, e o que os números dizem.**
+
+- **A perna vetorial ganha da régua em tudo, e ganha no lugar certo.** Recall@20 de 42,8% contra 39,7% —
+  3,1 pontos —, mas **MRR de 0,233 contra 0,137 e recall@1 de 16,8% contra 6,1%**. Sem índice, o teto do
+  modelo é ainda maior: 48,5% e 0,263. A hipótese da etapa 4 se confirmou no formato em que foi escrita.
+- **E ela não recupera mais: recupera o mesmo e ordena melhor.** "Em qualquer posição lida" dá **71,5%
+  (vetorial exata) contra 73,0% (lexical)** — empate no que entra no balaio, 9 pontos de vantagem no
+  top-20. As duas pernas chegam perto do mesmo teto por caminhos diferentes.
+- **O índice custa 5,7 pontos de recall@20 e compra 8× de latência** (48,5% → 42,8%; 186 ms → 24 ms de
+  mediana; z = −10,0). É trade-off medido, não suposto, e é o que a varredura da etapa 7 tem para atacar.
+  **Rodar sem índice é viável nesta escala** — 186 ms é mais rápido que a perna lexical — e fica registrado
+  como o teto contra o qual qualquer ajuste do índice se mede.
+- **A complementaridade existe e é grande: 377 teses só a vetorial acha no top-20, e 303 só a lexical.**
+  Não é uma perna dominando a outra. É o material da fusão da etapa 7.
+- **O `halfvec` não custa nada na guarda**: cosseno mínimo de 0,99999971 entre o vetor calculado e o que
+  volta do banco. O motivo é que o vetor já sai da placa em `fp16` — P-1 (meia precisão por memória) e P-11
+  (meia precisão por velocidade) se reforçam em vez de se somarem em perda.
+- **Guardar 1,2 milhão de vetores no Postgres custa 3 minutos.** 95,3% do relógio da rodada é o modelo. Se
+  um dia for preciso otimizar, não é no banco.
+- **O viés de colegiado e o do acórdão grande pioram nesta perna**: Plenário/câmaras passa de 2,0× para
+  2,2×, e acórdão de 41+ chunks contra 5–12 passa de 1,45× para **2,08×**. Aviso direto para o desenho da
+  fusão (P-6) e reforço ao candidato a normalização por tamanho.
+
+**O que custou de ambiente, e vale registrar porque ninguém acha isso sozinho.** A construção **paralela**
+do HNSW aloca o `maintenance_work_mem` inteiro em memória compartilhada dinâmica, que no Docker é o
+`/dev/shm` do contêiner. Com 2 GB pedidos contra 1 GB de `shm_size`, o `CREATE INDEX` morre com `could not
+resize shared memory segment … No space left on device` — **um erro de disco falando de RAM**, numa máquina
+com 933 GB livres. `shm_size` subiu para 3 GB, e `./teiu indexar --workers 0` fica como saída para quem não
+puder mexer no contêiner. De quebra, o erro expôs um defeito de diagnóstico na trava de [D-024](#d-024):
+ela tentava soltar o lock dentro da transação já abortada, e o `InFailedSqlTransaction` **substituía a
+causa no traceback**. Consertado — soltar a trava é melhor-esforço, e nunca vale mais do que ver o erro.
+
+**Consequência.** A etapa 7 tem tudo de que precisa e tem alvo numérico. A fusão não é mais "combinar duas
+listas": é **bater 0,233 de MRR e 0,260 de nDCG@10** — que agora são da perna vetorial, e não mais os
+0,137/0,163 da lexical. Se a fusão não passar da melhor perna sozinha, o resultado honesto da fase é dizer
+isso e entregar a perna vetorial. Fica **fora** desta etapa, de propósito: a fusão, a varredura de
+`m`/`ef_construction`/`ef_search`, as 768 dimensões e o alvo de chunk menor.
+
+**Muda a leitura de uma pendência aberta desde a etapa 4.** O p95 da perna lexical é 0,66 s, acima dos
+300 ms que P-5 pôs como gatilho de contingência. O p95 da perna vetorial é **0,06 s**: onze vezes dentro do
+orçamento. Numa busca híbrida, quem gasta o tempo é o `tsvector`, não o `pgvector` — e a contingência de
+P-5 (BM25) passa a ser sobre a perna lexical especificamente, não sobre "a busca".

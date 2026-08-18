@@ -55,9 +55,12 @@ Os demais comandos:
 | `./teiu avaliacao gold` | só a localização do trecho de ouro de cada tese ([D-029](docs/DECISOES.md)) |
 | `./teiu avaliacao teto` | mede como limitar os candidatos da perna lexical ([D-030](docs/DECISOES.md)) |
 | `./teiu lexemas [--recalcular]` | frequência de documento por lexema, que alimenta a seleção de termos |
-| `./teiu buscar "texto"` | busca lexical pela linha de comando — sem fusão e sem filtros, ainda |
+| `./teiu buscar "texto" [--vetorial]` | busca pela linha de comando, uma perna de cada vez — sem fusão e sem filtros, ainda |
 | `./teiu avaliar --so-lexical` | recall e MRR contra as 2.423 teses do gabarito, com relatório carimbado — a régua da Fase 2 ([D-031](docs/DECISOES.md)) |
 | `./teiu embedding aferir` | mede o serviço de embedding nesta máquina: velocidade, tokenização e `fp16` × `fp32` ([D-032](docs/DECISOES.md)) — precisa do `requirements-ml.txt` |
+| `./teiu embeddar` | embedda o corpus e grava os vetores; retomável, e o `Ctrl-C` termina o lote corrente |
+| `./teiu indexar` | cria o índice HNSW sobre os vetores, com a memória de manutenção elevada na sessão |
+| `./teiu avaliar --so-vetorial [--contra ARQ]` | o mesmo relatório para a perna vetorial, pareado com execuções já gravadas |
 
 A atualização automática está **suspensa por decisão** ([D-026](docs/DECISOES.md)): o corpus está congelado
 na publicação do TCU de 14/08/2026 e `./teiu atualizar` roda sob demanda. Para retomar o ciclo diário, sem

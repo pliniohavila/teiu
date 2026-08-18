@@ -240,13 +240,15 @@ caberia no orçamento desta máquina.
 - [x] Serviço local de embedding, isolado atrás de uma interface (para permitir troca). *(Etapa 5,
   [D-032](DECISOES.md): `src/teiu/embedding.py`, dois métodos — consulta e documento —, GPU em `fp16` com
   CPU de reserva, e `./teiu embedding aferir` medindo tudo nesta máquina.)*
-- [ ] Embedding do corpus e das consultas. *(Na GPU, em `fp16`: **259 chunks/s medidos no projeto**, contra
-  11,5 em CPU, o que põe o recorte de P-3 em **1h17** — plano-fase-2.md §18, etapa 5; a sondagem de §2.8
-  dizia 251/s e 1h19, e se reproduziu. Armazenado em `halfvec`; a dimensão, 384 ou 768, sai da avaliação e
-  não do custo.)*
+- [x] Embedding do corpus e das consultas. *(Etapa 6, [D-033](DECISOES.md): **1.195.698 chunks embeddados
+  em 1 h 21 min**, dos quais 1 h 17 min de placa — a projeção da etapa 5 bateu no minuto. `halfvec` de 384
+  dimensões, 1,01 GB de tabela e 1,30 GB de índice HNSW construído em 2 min 55 s. A dimensão 768 continua
+  em aberto e sai da avaliação, na etapa 8.)*
 - [ ] Busca híbrida: perna lexical com seleção de termos por raridade + distância de cosseno no
-  `pgvector`, fundidas por RRF. *(`ts_rank_cd` sobre todos os lexemas da consulta casa 97% do corpus e
-  leva 142 s — plano-fase-2.md §2.3.)*
+  `pgvector`, fundidas por RRF. *(As **duas pernas existem e estão medidas** — a lexical em
+  [D-030](DECISOES.md)/[D-031](DECISOES.md), a vetorial em [D-033](DECISOES.md), que dá MRR de 0,233 contra
+  0,137 da lexical. Falta a fusão, que é a etapa 7 e tem material: 377 teses só a vetorial acha no top-20,
+  e 303 só a lexical.)*
 - [ ] Filtros por processo, relator, data, colegiado, tipo de processo — SQL puro, combináveis com a busca.
 - [ ] Endpoints REST e paginação.
 - [ ] **Avaliação automática** contra a Jurisprudência Selecionada; pesos da fusão ajustados por essa

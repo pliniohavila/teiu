@@ -922,8 +922,10 @@ provar.
 | `./teiu lexemas [--recalcular]` | mostra e recalcula a `lexema_df` (etapa 3) |
 | `./teiu buscar "texto" [--k --teto --limiar --termos]` | a perna lexical pela linha de comando |
 | `./teiu embedding aferir [--modelo M] [--dispositivo auto\|cuda\|cpu] [--amostra 256] [--lote 32] [--sem-cpu]` | a etapa 5: mede o serviço nesta máquina — velocidade, tokenização, latência de consulta e `fp16` × `fp32`. Não escreve no banco |
-| `./teiu embeddar [--modelo M] [--lote 32] [--dispositivo cuda\|cpu] [--secoes ...]` | gera embeddings; retomável |
-| `./teiu indexar [--modelo M]` | cria o índice HNSW com `maintenance_work_mem` elevado |
+| `./teiu embeddar [--modelo M] [--lote 32] [--dispositivo cuda\|cpu] [--lote-escrita 512] [--limite N] [--conferir 512] [--refazer]` | gera embeddings; retomável. Como a etapa 6 o implementou: `--secoes` não existe — o recorte é o de P-3, e mudá-lo por linha de comando produziria um corpus vetorial diferente do declarado. `--limite` é a rodada de fumaça; `--conferir` é a amostra da ida e volta |
+| `./teiu indexar [--modelo M] [--m 16] [--ef-construction 64] [--memoria 2GB] [--refazer]` | cria o índice HNSW com `maintenance_work_mem` elevado |
+| `./teiu buscar "texto" --vetorial [--ef-search N]` | a perna vetorial pela linha de comando (etapa 6) |
+| `./teiu avaliar --so-vetorial [--contra ARQUIVO] [--ef-search N]` | a etapa 6: a perna vetorial sobre o recorte inteiro. `--contra` pareia com a execução gravada da etapa 4 e aplica McNemar sem remedir os 76 minutos dela |
 | `./teiu buscar` ganha `[--de --ate --colegiado --relator --secao]` | os filtros de §9, na etapa 9 |
 | `./teiu avaliar [--modelo M] [--pesos 1,1] [--k 60] [--so-lexical\|--so-vetorial]` | relatório de §11 |
 | `./teiu avaliar --so-lexical [--amostra N] [--configuracoes ...] [--aquecer 50]` | como a etapa 4 o implementou: `--so-lexical` é obrigatório enquanto não há perna vetorial, `--amostra` recorta o conjunto de forma determinística, `--aquecer` roda e descarta N consultas antes de medir latência |
@@ -959,6 +961,20 @@ Três invariantes novas em `./teiu verificar`:
 3. `lexema_df.total_chunks` corresponde à contagem real — df velha degrada a busca em silêncio, que é o
    modo de falha desta fase.
 
+> **A etapa 6 implementou a nº 2 como três checagens, e não uma.** A chave estrangeira já garante que todo
+> vetor aponta para um chunk existente, então a invariante interessante é outra: **embedding fora de P-3**
+> (nenhum vetor de `QUORUM`, falha), **vetores de uma versão só** (um mesmo rótulo de modelo não pode ter
+> vetores de duas versões de chunking, falha — é a armadilha que a etapa 8 vai encontrar, porque as duas
+> versões dividiriam o mesmo espaço vetorial e o mesmo índice sem sintoma) e **cobertura vetorial**
+> (quantos chunks do recorte estão sem vetor, **aviso**: rodada interrompida é estado legítimo, e o número
+> é exatamente o que `./teiu embeddar` vai retomar).
+>
+> E acrescentou uma conferência que não é do `verificar` porque exige o modelo: a **ida e volta** de
+> `./teiu embeddar`. Ela reembedda uma amostra do que acabou de ser escrito e confere que o vetor guardado
+> de cada chunk é o mais próximo do vetor do texto **dele**. É o único jeito de pegar IDs e vetores
+> embaralhados num laço em lote — um erro que deixa todas as chaves estrangeiras certas, todos os vetores
+> com a dimensão certa, e o recall no chão.
+
 ---
 
 ## 14. Dimensionamento
@@ -968,8 +984,8 @@ Três invariantes novas em `./teiu verificar`:
 | Item | 384 dim | 768 dim | Os dois convivendo |
 |---|---:|---:|---:|
 | Banco ao fim da Fase 1 | 6,78 GB | 6,78 GB | 6,78 GB |
-| Tabela de embeddings | ~1,03 GB | ~1,95 GB | ~2,98 GB |
-| Índice HNSW | ~1,40 GB | ~2,30 GB | ~3,70 GB |
+| Tabela de embeddings | ~1,03 GB — **medido: 1,01 GB** | ~1,95 GB | ~2,98 GB |
+| Índice HNSW | ~1,40 GB — **medido: 1,30 GB** | ~2,30 GB | ~3,70 GB |
 | `jurisprudencia_selecionada` + gold | ~0,13 GB | ~0,13 GB | ~0,13 GB |
 | **Total** | **~9,3 GB** | **~11,2 GB** | **~13,6 GB** |
 
@@ -988,9 +1004,9 @@ o corpus inteiro, e o que chega perto de 13 GB é rodar as duas dimensões em `h
 |---|---:|
 | Carga da Jurisprudência Selecionada + gold | minutos |
 | `lexema_df` (`ts_stat` sobre 1,22 mi de chunks) | minutos |
-| **Embedding do corpus, 384 dim, fp16** | **1 h 19 min** |
+| **Embedding do corpus, 384 dim, fp16** | **1 h 19 min** — medido na etapa 6: **1 h 21 min**, dos quais 1 h 17 min de placa |
 | **Embedding do corpus, 768 dim, fp16** | **3 h 08 min** |
-| Índice HNSW, por modelo | 10–30 min |
+| Índice HNSW, por modelo | 10–30 min — medido na etapa 6: **2 min 55 s** em 384 dim |
 | Varredura de pesos e `k` da fusão | segundos (P-6, sobre listas já recuperadas) |
 | Avaliação das 2.423 teses × 3 configurações | ~1 h |
 | **Fase inteira, com os dois modelos comparados** | **~8 h** |
@@ -1070,7 +1086,7 @@ Dez etapas. A ordem continua sendo **o que se mede sem embedding vem antes** —
 | 3 | ✅ `lexema_df` + seleção por raridade e teto (P-5) | **o efeito do teto sobre o recall** — medido, e o teto foi descartado: recall@20 de 16,7% contra 38,3% sem ele, **§18** |
 | 4 | ✅ `./teiu avaliar --so-lexical` nas 2.423 teses | **corrigiu: a régua é 39,7% de recall@20, não 57%. E 73% dos acórdãos certos já estão no conjunto recuperado — §18** |
 | 5 | ✅ Serviço de embedding (P-2, P-11) + teste `fp16`×`fp32` | **258,5 chunks/s medidos no projeto, cosseno mínimo de 0,99999974 — e a truncagem custa 4,4% dos tokens, não 40% — §18** |
-| 6 | Embedding e índice, 384 dim, corpus inteiro | ~1 h 50 min; recall vetorial puro sobre o conjunto inteiro |
+| 6 | ✅ Embedding e índice, 384 dim, corpus inteiro | **1 h 21 min de embedding e 3 min de índice; a perna vetorial sozinha dá MRR 0,233 contra 0,137 da régua, e 0,263 sem índice — §18** |
 | 7 | Fusão + varredura de pesos, `k` e `ef_search` | **o ganho da fusão sobre a etapa 4** — em MRR e nDCG@10, não só em recall |
 | 8 | Repetir 6 e 7 com 768 dim, e com um alvo de chunk menor | ~3 h por volta; fecha P-1, [D-002](DECISOES.md) e [D-019](DECISOES.md) com números |
 | 9 | Filtros + `EXPLAIN ANALYZE` das combinações (P-7) | plano do Postgres conferido; decisão sobre desnormalizar |
@@ -1105,8 +1121,8 @@ o custo de 36 horas tornava retórica.
 |---|---|---|
 | ~~**38,3% dos chunks truncados a 512 tokens** (§2.5)~~ **40,3%, e custa 4,4% dos tokens** (etapa 5) | Pernas enxergam corpora diferentes; fusão distorcida sem sintoma | **Dimensionado na etapa 5**: a truncagem come 4,4% do material, não 40%. Continua valendo a etapa 8 — rechunkar com alvo menor e medir —, agora sabendo que o teto do ganho é pequeno. O relatório declara as duas taxas |
 | `ts_rank_cd` sem suporte de índice (§2.3) | Busca inutilizável | P-5, com gatilho numérico para extensão de BM25 |
-| **Memória para dois índices HNSW ao mesmo tempo** (§14) | `CREATE INDEX` cai ou constrói em disco | Comparar os modelos em sequência, apagando o perdedor; ou `.wslconfig` de §14.1 |
-| Índice HNSW maior que o cache | Latência dominada por I/O | Medir frio e quente; `shared_buffers` é a primeira alavanca, e depende de §14.1 |
+| ~~**Memória para dois índices HNSW ao mesmo tempo** (§14)~~ **redimensionado na etapa 6** | `CREATE INDEX` cai ou constrói em disco | O de 384 dim custou **2 min 55 s e 1.331 MB**, com o banco em 9,3 GB. Os dois convivendo dariam ~3,7 GB de índice, e a alavanca que faltava não era `.wslconfig`: era **`shm_size` do contêiner**, porque a construção paralela aloca o `maintenance_work_mem` em `/dev/shm` (§18) |
+| ~~Índice HNSW maior que o cache~~ **medido na etapa 6** | Latência dominada por I/O | Frio e quente medidos: **410 ms** na mediana das 50 consultas de aquecimento contra **24 ms** depois. A latência quente cabe onze vezes dentro do gatilho de 300 ms de P-5 — `shared_buffers` continua sendo a alavanca, e deixou de ser urgente |
 | Modelo aberto fraco em português jurídico | Compromete tudo a jusante | Risco herdado de [D-003](DECISOES.md); agora medido no corpus inteiro, em ~2 h, antes de qualquer compromisso |
 | Conjunto de avaliação enviesado ao Plenário e ao VOTO | Recall medido melhor que o real | Cortes obrigatórios por colegiado e por seção (§11); dito no relatório |
 | **A consulta do gabarito é um enunciado, não uma pergunta de gente** (etapa 3) | Todo número da fase mede um tipo de consulta que não é o de JUR02 — inclusive a régua da etapa 4 | Sem mitigação técnica: os números valem para **comparar configurações**, não para prever o que o usuário vê. Declarado em todo relatório; corrigir exige consultas humanas com julgamento humano |
@@ -1471,3 +1487,108 @@ arquivo: é a linha que alguém vai errar. Ver [D-032](DECISOES.md#d-032).
 *Fora do escopo, de propósito:* escrever vetor no banco, o índice HNSW e qualquer afirmação sobre qualidade
 de recuperação. Velocidade e precisão numérica são propriedades do serviço; **se o modelo recupera
 jurisprudência do TCU é a etapa 6**, contra os 39,7% de [D-031](DECISOES.md#d-031).
+
+### Etapa 6 — Embedding do corpus, índice HNSW e a perna vetorial ✅ *17/08/2026*
+
+Decisão em [D-033](DECISOES.md#d-033). Módulos [`embeddar.py`](../src/teiu/embeddar.py) e
+[`busca_vetorial.py`](../src/teiu/busca_vetorial.py), os comandos `./teiu embeddar`, `./teiu indexar`,
+`./teiu buscar --vetorial` e `./teiu avaliar --so-vetorial`, e três invariantes novas em `./teiu verificar`.
+
+**A escrita: 1 h 21 min, e a projeção da etapa 5 bateu no minuto.**
+
+| | |
+|---|---:|
+| Chunks embeddados | **1.195.698** — o recorte de P-3 inteiro |
+| Tempo total | **1 h 21 min** (243,7 chunks/s) |
+| — modelo (a placa) | 1 h 17 min · **95,3%** |
+| — escrita (`COPY`) | 3 min 8 s · 3,9% |
+| — leitura dos textos | 35 s · 0,7% |
+| Pico de VRAM | 390 MB (lote de 32, nenhuma redução) |
+| Tabela · índice · banco | 1.038 MB · 1.331 MB · **9,3 GB** |
+
+A etapa 5 projetou 1 h 17 min de placa, e foi 1 h 17 min de placa. **O que não estava projetado é a
+divisão**: 95,3% do relógio é o modelo, e guardar 1,2 milhão de vetores no Postgres custa **3 minutos**.
+Era a pergunta que §14 não respondia — e ela importa porque decide onde otimizar se um dia for preciso:
+não é no banco.
+
+**O índice levou 2 min 55 s, e não os 10 a 30 minutos de §14.** A estimativa era grosseira e errou para
+mais; o tamanho, 1.331 MB, errou pouco (§14 projetou ~1,40 GB).
+
+**A conferência de ida e volta, que é a novidade de desenho da etapa.** Reembeddar 512 chunks já escritos e
+comparar com o que voltou do banco: **cosseno mínimo de 0,99999971** e **zero deslocados**. As duas medidas
+respondem a coisas diferentes — a primeira diz que **guardar em `halfvec` não custa nada** (P-1 escolheu
+meia precisão por memória em §2.6, e a etapa 5 mediu a meia precisão no *cálculo*; na *guarda* nunca tinha
+sido medida, e o motivo de ser tão barata é que o vetor já sai da placa em `fp16`); a segunda é a única
+conferência que pega ID e vetor embaralhados num laço em lote, um erro que deixa todas as chaves
+estrangeiras certas, todos os vetores com a dimensão certa, e o recall no chão.
+
+**O resultado da etapa — a perna vetorial contra a régua, sobre as mesmas 2.423 teses:**
+
+| | r@1 | r@10 | r@20 | **MRR** | **nDCG@10** | r@20 trecho | mediana | p95 |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| **A · vetorial, HNSW** (ef_search 300) | 16,8% | 37,2% | **42,8%** | **0,233** | **0,260** | 26,9% | **0,02 s** | **0,06 s** |
+| B · lexical — a régua de [D-031](DECISOES.md#d-031) | 6,1% | 29,3% | 39,7% | 0,137 | 0,163 | 19,6% | 0,24 s | 0,66 s |
+| **C · vetorial, busca exata** (sem índice, o teto do modelo) | 19,0% | 41,7% | **48,5%** | **0,263** | **0,293** | 30,2% | 0,19 s | 0,20 s |
+
+**A perna vetorial ganha em tudo, e ganha mais no topo do que no balaio.** Contra a régua: recall@20 sobe
+3,1 pontos, mas **o MRR sobe 70% e o recall@1 quase triplica**. É exatamente o formato que a etapa 4 pediu
+que se medisse — a pergunta não era achar mais, era ordenar melhor.
+
+E a confirmação está na linha que a etapa 4 inventou:
+
+| Onde está o acórdão certo | A (HNSW) | B (lexical) | C (exata) |
+|---|---:|---:|---:|
+| top-20 | 42,8% | 39,7% | **48,5%** |
+| top-50 | 50,6% | 55,4% | 57,3% |
+| **em qualquer posição lida** | 62,2% | **73,0%** | 71,5% |
+
+**A perna vetorial não recupera mais do que a lexical — recupera o mesmo e ordena melhor.** Com busca
+exata, "qualquer posição lida" dá 71,5% contra os 73,0% da lexical: empate técnico no que entra no balaio,
+e 9 pontos de vantagem no top-20. As duas pernas chegam perto do mesmo teto por caminhos diferentes, que é
+a condição para a fusão da etapa 7 valer a pena.
+
+**Quanto o índice HNSW custa, medido em vez de suposto.** É a comparação A contra C, sobre as mesmas
+consultas:
+
+| | recall@20 | MRR | mediana | p95 | McNemar |
+|---|---:|---:|---:|---:|---:|
+| C · exata | **48,5%** | 0,263 | 0,186 s | 0,20 s | — |
+| A · HNSW, `m=16`, `ef_construction=64`, `ef_search=300` | 42,8% | 0,233 | **0,024 s** | **0,06 s** | **z = −10,0** |
+
+**5,7 pontos de recall@20 por 8× de latência.** A perda é real (z = −10,0; 164 teses que a busca exata
+acha no top-20 e o índice não, contra 26 no sentido oposto), e é o número que a varredura de `m`,
+`ef_construction` e `ef_search` da etapa 7 tem para atacar. Rodar a perna vetorial **sem** índice é
+viável nesta escala — 186 ms de mediana, mais rápido que a perna lexical — e fica registrado como o teto
+contra o qual qualquer ajuste do índice se mede.
+
+**A complementaridade, que é o material da etapa 7.** Entre a perna vetorial e a lexical, no top-20:
+**377 teses que só a vetorial acha e 303 que só a lexical acha** (z = 2,8). Não é uma perna dominando a
+outra: é um terço de cada lado que a outra não vê. Uma fusão que só somasse os acertos comuns não teria o
+que ganhar; esta tem 303 teses de material.
+
+**Três coisas que a média esconde, e os cortes mostram:**
+
+- **O viés de colegiado piora.** Plenário 57,7% de recall@20 contra 29,9% e 25,6% das câmaras — a razão
+  passa de 2,0× (lexical) para 2,2×. A perna vetorial não corrige o viés de §2.1; se alguma coisa, ela o
+  acentua.
+- **O acórdão grande ganha mais bilhetes ainda.** 48,7% nos de 41+ chunks contra 23,4% nos de 5–12 —
+  **2,08×**, contra 1,45× da perna lexical. O ranqueamento é por chunk nas duas pernas, mas a vetorial
+  premia mais a repetição temática dentro do mesmo documento. É aviso direto para o desenho da fusão (P-6)
+  e reforça o candidato a normalização por tamanho.
+- **O p95 desta perna é 0,06 s.** A pendência aberta desde a etapa 4 dizia que o p95 da perna lexical
+  (0,66 s) está acima dos 300 ms que P-5 pôs como gatilho. A perna vetorial cabe onze vezes dentro desse
+  orçamento, e isso muda a leitura: numa busca híbrida, quem gasta o orçamento de latência é o `tsvector`,
+  não o `pgvector`.
+
+**O que a etapa custou de ambiente, e não estava no plano.** A construção **paralela** do HNSW aloca o
+`maintenance_work_mem` inteiro em memória compartilhada dinâmica — que no Docker é o `/dev/shm` do
+contêiner. Com 2 GB pedidos e 1 GB de `shm_size`, o `CREATE INDEX` morre com `could not resize shared
+memory segment ... No space left on device`: **um erro de disco falando de RAM**, numa máquina com 933 GB
+livres. O `docker-compose.yml` subiu para `shm_size: 3gb`, e quem não puder mexer nele tem
+`./teiu indexar --workers 0` — a construção serial usa memória do próprio processo. O erro também expôs um
+defeito de diagnóstico: a trava de [D-024](DECISOES.md#d-024) tentava soltar o lock dentro da transação já
+abortada, e o `InFailedSqlTransaction` **substituía a causa no traceback**. Consertado.
+
+*Fora do escopo, de propósito:* a fusão (etapa 7), a varredura de `m`/`ef_construction`/`ef_search`
+(etapa 7), as 768 dimensões e o alvo de chunk menor (etapa 8). A etapa 6 entrega os vetores, o índice, e o
+número da perna vetorial sozinha.

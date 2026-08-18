@@ -47,8 +47,18 @@ def trava_exclusiva(conn):
     try:
         yield
     finally:
-        with conn.cursor() as cur:
-            cur.execute("SELECT pg_advisory_unlock(%s)", (TRAVA,))
+        # Se o corpo falhou dentro de uma transação, ela está abortada e
+        # qualquer comando aqui — inclusive o unlock — levanta
+        # `InFailedSqlTransaction`, que **substitui** o erro de verdade no
+        # traceback. Aconteceu na etapa 6 da Fase 2: o `CREATE INDEX` estourou o
+        # `/dev/shm` do contêiner e o que apareceu por cima foi "transaction is
+        # aborted". A trava morre junto com a conexão de qualquer forma, então
+        # falhar em soltá-la nunca vale mais que ver a causa.
+        try:
+            with conn.cursor() as cur:
+                cur.execute("SELECT pg_advisory_unlock(%s)", (TRAVA,))
+        except Exception:
+            conn.rollback()
 
 
 TENTATIVAS = 3

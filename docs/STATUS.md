@@ -4,10 +4,67 @@
 > Detalhe de fase concluída vive no plano da fase, não aqui.
 > Histórico de levas anteriores a "Onde parou": `git log`, [DECISOES.md](DECISOES.md).
 
-**Última atualização:** 2026-08-17 18:25
-**Commit:** cf4fd5c — Fase 2 etapa 5: o serviço de embedding, e a GPU entra no projeto
+**Última atualização:** 2026-08-17 21:00
+**Commit:** (esta leva)
 
 ## Onde parou
+
+**Etapa 6 da Fase 2 concluída — o corpus inteiro virou vetor, o índice existe, e a perna vetorial bate a
+régua.** Módulos [`src/teiu/embeddar.py`](../src/teiu/embeddar.py) e
+[`src/teiu/busca_vetorial.py`](../src/teiu/busca_vetorial.py), os comandos `./teiu embeddar`,
+`./teiu indexar`, `./teiu buscar --vetorial` e `./teiu avaliar --so-vetorial`. A decisão está em
+[D-033](DECISOES.md), e os números em [§18 do plano da fase](plano-fase-2.md).
+
+**A escrita bateu a projeção no minuto**, e a divisão do tempo é a novidade:
+
+| | |
+|---|---:|
+| Chunks embeddados | **1.195.698** — o recorte de P-3 inteiro, zero em `QUORUM` |
+| Tempo total | **1 h 21 min** (243,7 chunks/s) — a etapa 5 projetou 1 h 17 min de placa, e foi 1 h 17 |
+| — modelo · `COPY` · leitura | **95,3%** · 3,9% · 0,7% |
+| Índice HNSW | **2 min 55 s** e 1.331 MB (§14 estimava 10–30 min) |
+| Banco | 9,3 GB |
+
+**Guardar 1,2 milhão de vetores no Postgres custa 3 minutos.** Era a pergunta que §14 não respondia, e ela
+decide onde otimizar se um dia for preciso: não é no banco.
+
+**O resultado da etapa, sobre as mesmas 2.423 teses da régua:**
+
+| | r@1 | r@20 | **MRR** | **nDCG@10** | mediana | p95 |
+|---|---:|---:|---:|---:|---:|---:|
+| **A · vetorial, HNSW** (ef_search 300) | 16,8% | **42,8%** | **0,233** | **0,260** | **0,02 s** | **0,06 s** |
+| B · lexical — a régua de [D-031](DECISOES.md) | 6,1% | 39,7% | 0,137 | 0,163 | 0,24 s | 0,66 s |
+| **C · vetorial, busca exata** (o teto do modelo) | 19,0% | **48,5%** | **0,263** | **0,293** | 0,19 s | 0,20 s |
+
+**A perna vetorial ganha em tudo, e ganha no lugar que a etapa 4 pediu que se olhasse:** recall@20 sobe 3,1
+pontos, mas o **MRR sobe 70% e o recall@1 quase triplica**. A confirmação está na linha que a etapa 4
+inventou — **"em qualquer posição lida" dá 71,5% (vetorial exata) contra 73,0% (lexical)**. Empate no que
+entra no balaio, 9 pontos de vantagem no top-20: **ela não recupera mais, ordena melhor.**
+
+**O índice custa 5,7 pontos de recall@20 e compra 8× de latência** (48,5% → 42,8%; 186 ms → 24 ms;
+z = −10,0). É o trade-off que a varredura da etapa 7 tem para atacar, e rodar **sem** índice é viável
+nesta escala — 186 ms de mediana, mais rápido que a perna lexical.
+
+**A complementaridade é o material da etapa 7, e é grande: 377 teses só a vetorial acha no top-20, e 303
+só a lexical.** Não é uma perna dominando a outra; é um terço de cada lado que a outra não vê.
+
+**Duas medições novas que ninguém tinha feito.** O `halfvec` **não custa nada na guarda** — cosseno mínimo
+de 0,99999971 entre o vetor calculado e o que volta do banco, porque ele já sai da placa em `fp16`. E a
+conferência de alinhamento (**zero deslocados** em 512) é a única que pega ID e vetor embaralhados num laço
+em lote: um erro que deixa todas as chaves estrangeiras certas, todos os vetores com a dimensão certa, e o
+recall no chão.
+
+**O que a etapa custou de ambiente:** a construção **paralela** do HNSW aloca o `maintenance_work_mem`
+inteiro no `/dev/shm` do contêiner, e 2 GB pedidos contra 1 GB disponível deram `could not resize shared
+memory segment … No space left on device` — **um erro de disco falando de RAM**, com 933 GB livres.
+`shm_size` foi para 3 GB. De quebra, a trava de [D-024](DECISOES.md) soltava o lock dentro da transação já
+abortada e o `InFailedSqlTransaction` **substituía a causa no traceback**; consertado.
+
+Testes: **182 passando** (140 mais 42 novos). `./teiu verificar` ganhou **três** invariantes da perna
+vetorial — embedding fora de P-3, vetores de uma versão de chunking só, e cobertura (esta como aviso, porque
+rodada interrompida é estado legítimo) — e as **dezesseis** passam na varredura completa.
+
+## Onde parou (leva anterior, 2026-08-17 18:25)
 
 **Etapa 5 da Fase 2 concluída — o serviço de embedding existe, e a GPU entrou no projeto.** Módulo
 [`src/teiu/embedding.py`](../src/teiu/embedding.py), `requirements-ml.txt` e o comando
@@ -309,16 +366,20 @@ plano de desenvolvimento ganhou caixas de progresso por fase.
   2026-08-17: **39,7%**, e os 57% de §2.4 saíram ([D-031](DECISOES.md)).
 - ~~Etapa 5 — o serviço de embedding (P-2, P-11)~~ — concluída em 2026-08-17: **258,5 chunks/s** e
   `fp16` conferido ([D-032](DECISOES.md)).
-- **Etapa 6 — embedding e índice, 384 dimensões, corpus inteiro.** `./teiu embeddar` (gravação por `COPY`,
-  retomável por anti-junção, lista fechada antes da primeira escrita por [D-025](DECISOES.md), trava de
-  [D-024](DECISOES.md), `SIGINT` que termina o lote corrente) e `./teiu indexar` (HNSW com
-  `maintenance_work_mem` elevado na sessão). São **1 h 17 min** de placa mais 10–30 min de índice, e o que
-  a etapa entrega é o recall da perna vetorial pura sobre as mesmas 2.423 teses. Não depende de decisão em
-  aberto; o serviço que ela consome já existe e está medido.
-- Depois: fusão medida contra os 39,7%, e as voltas de comparação de 3 horas que fecham a dimensão do
-  vetor, o alvo de chunk e o prefixo. **A etapa 7 tem alvo numérico**, e ele não é recall@20: com 73% dos
-  acórdãos certos já dentro do conjunto recuperado, o que a fusão precisa mostrar é MRR e nDCG@10 — 0,137
-  e 0,163 são os números a bater.
+- ~~Etapa 6 — embedding e índice, 384 dimensões, corpus inteiro~~ — concluída em 2026-08-17: **1 h 21 min**,
+  índice em 2 min 55 s, e a perna vetorial dá **MRR 0,233** contra 0,137 da régua ([D-033](DECISOES.md)).
+- **Etapa 7 — fusão RRF (P-6) e a varredura de pesos, `k` e `ef_search`.** Função pura `fundir`, testável
+  sem banco, e a varredura rodando sobre as listas **já recuperadas** — as duas execuções gravadas
+  (`fase2-avaliacao-20260817-1715` e `-2049`) têm as mesmas 2.423 consultas na mesma ordem, então milhares
+  de combinações de peso custam segundos e nenhuma ida ao banco. **O alvo numérico mudou de dono**: não é
+  mais 0,137/0,163 da perna lexical, é **0,233 de MRR e 0,260 de nDCG@10** da perna vetorial — e 0,263/0,293
+  se a varredura de `ef_search` recuperar o que o índice custou. A fusão precisa bater a **melhor perna
+  sozinha**, não a régua antiga. Material existe: 303 teses que só a lexical acha no top-20.
+- Depois: a etapa 8, com 768 dimensões e um alvo de chunk menor — ~3 h por volta, e é ela que fecha P-1,
+  [D-002](DECISOES.md) e [D-019](DECISOES.md) com números. **Atenção a uma armadilha já identificada e já
+  travada**: duas versões de chunking vivas ao mesmo tempo, embeddadas sob o mesmo rótulo de modelo,
+  dividiriam o mesmo espaço vetorial e o mesmo índice sem sintoma nenhum. `./teiu verificar` reprova isso
+  desde a etapa 6; o rótulo do modelo vai precisar carregar a versão de chunking.
 
 ## Pendências abertas
 
@@ -360,6 +421,22 @@ plano de desenvolvimento ganhou caixas de progresso por fase.
   de 0,5% fechava em 0,29 s de p95 na amostra de 120. O padrão gasta esses milissegundos para não gastar
   os 5 pontos de recall@20 que separam as duas configurações ([D-030](DECISOES.md)). Se a API precisar do
   p95 abaixo de 300 ms, a troca é uma linha; o BM25 continua sendo o plano que compra as duas coisas.
+  **A etapa 6 mudou a leitura disto** ([D-033](DECISOES.md)): o p95 da perna vetorial é **0,06 s** — onze
+  vezes dentro do orçamento. Numa busca híbrida quem gasta o tempo é o `tsvector`, e a contingência de P-5
+  passa a ser sobre a perna lexical especificamente, não sobre "a busca".
+- **O índice HNSW custa 5,7 pontos de recall@20**, medido na etapa 6: 48,5% na busca exata contra 42,8%
+  com `m=16`, `ef_construction=64`, `ef_search=300` (z = −10,0). Compra 8× de latência — 186 ms contra
+  24 ms de mediana. Não é defeito, é o compromisso que a etapa 7 existe para varrer; fica registrado que a
+  busca **exata** é viável nesta escala e é o teto contra o qual qualquer ajuste do índice se mede.
+- **O viés do acórdão grande é pior na perna vetorial**: 48,7% de recall@20 nos de 41+ chunks contra 23,4%
+  nos de 5–12 — **2,08×**, contra 1,45× da perna lexical. E o viés de colegiado também: Plenário/câmaras
+  passa de 2,0× para 2,2×. As duas pernas ranqueiam por chunk, mas a vetorial premia mais a repetição
+  temática dentro do mesmo documento. Aviso direto para o desenho da fusão (P-6).
+- **A etapa 8 vai ter duas versões de chunking vivas, e elas não podem dividir o mesmo rótulo de modelo.**
+  A tabela de embeddings não tem coluna de versão — o `chunk_id` já é de uma versão só —, mas duas versões
+  embeddadas sob o mesmo `modelo` cairiam no mesmo espaço vetorial e no mesmo índice HNSW, e metade dos
+  vizinhos de qualquer consulta viria do experimento errado, sem sintoma. `./teiu verificar` reprova a
+  mistura desde a etapa 6; o que falta decidir é como o rótulo carrega a versão.
 - **O conjunto de avaliação é feito de enunciados, e enunciado não é consulta de gente.** Ele é texto
   editorial denso, com muito termo raro; a consulta digitada tem poucos, e cai em caminhos da seleção que
   as 120 teses da sondagem nunca exercitaram — foi assim que um caminho de 15,4 s passou pela grade
@@ -392,7 +469,14 @@ plano de desenvolvimento ganhou caixas de progresso por fase.
   padrão do WSL é reservar metade. **Não é para mexer agora**: com 5,5 GB disponíveis, a alavanca mais
   direta é subir `shared_buffers` de 128 MB para 1 GB, que não exige tocar no WSL. O `.wslconfig` fica
   como reserva, com dois gatilhos registrados em [plano-fase-2.md §14.1](plano-fase-2.md) — e exige
-  `wsl --shutdown`, que derruba os containers.
+  `wsl --shutdown`, que derruba os containers. **A etapa 6 desinflamou os dois gatilhos**: o índice de 384
+  dimensões construiu em 2 min 55 s com 2 GB de `maintenance_work_mem`, e a latência quente da perna
+  vetorial é 24 ms mesmo com o índice (1,3 GB) fora do `shared_buffers` (128 MB).
+- **A construção paralela do HNSW aloca o `maintenance_work_mem` no `/dev/shm` do contêiner**, e não na
+  memória do processo. Achado na etapa 6 ([D-033](DECISOES.md)): 2 GB pedidos contra 1 GB de `shm_size`
+  dão `could not resize shared memory segment … No space left on device` — **um erro de disco falando de
+  RAM**, numa máquina com 933 GB livres. O `docker-compose.yml` está em `shm_size: 3gb`; quem subir o
+  `--memoria` acima disso precisa subir os dois juntos, ou usar `./teiu indexar --workers 0`.
 - **Ambiente de desenvolvimento: fica no WSL, decidido.** A GPU funciona lá dentro (medido), o projeto
   está no disco nativo do Linux a 4,0 GB/s, e o Docker no Windows rodaria dentro do WSL de qualquer forma.
   Migrar custaria o `./teiu`, o `cron` e os caminhos de arquivo, em troca de nada que tenha sobrevivido à
