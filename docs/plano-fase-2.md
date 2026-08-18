@@ -817,6 +817,19 @@ Que seja pura importa por um motivo prático: a varredura de pesos e de `k` (P-4
 combinações sobre as listas **já recuperadas**, sem tocar no banco nem re-embeddar nada. A varredura
 inteira vira segundos.
 
+> **A etapa 7 achou o buraco desta frase: "as listas já recuperadas" não existiam.** As execuções gravadas
+> das etapas 4 e 6 guardam a **posição do ouro** em cada consulta — que é tudo de que a métrica de uma perna
+> sozinha precisa, e nada do que a fusão precisa. Fundir exige saber *quem* está em cada lista: o item que
+> sobe é o que aparece nas duas, e isso é uma pergunta sobre identidade, não sobre acerto. Então a
+> varredura ganhou um artefato próprio — o **material**, gravado por `./teiu avaliar --fundir` —, e a etapa
+> paga uma passada de banco por perna antes de a varredura ficar de graça. Depois disso `--varrer` a refaz
+> sem banco, sem modelo e sem o corpus.
+>
+> As listas são gravadas em **índice local por consulta**, e não em UUID: um milhão e meio de UUIDs seriam
+> ~100 MB de hexadecimal e um dicionário de chunk para acórdão maior que o próprio dado. A fusão nunca
+> pergunta identidade global — pergunta se o chunk que a lexical trouxe em 12º é o mesmo que a vetorial
+> trouxe em 3º, e isso é uma pergunta dentro de uma consulta.
+
 ---
 
 ## 9. Filtros — JUR03 e JUR04
@@ -927,6 +940,8 @@ provar.
 | `./teiu buscar "texto" --vetorial [--ef-search N]` | a perna vetorial pela linha de comando (etapa 6) |
 | `./teiu avaliar --so-vetorial [--contra ARQUIVO] [--ef-search N]` | a etapa 6: a perna vetorial sobre o recorte inteiro. `--contra` pareia com a execução gravada da etapa 4 e aplica McNemar sem remedir os 76 minutos dela |
 | `./teiu buscar` ganha `[--de --ate --colegiado --relator --secao]` | os filtros de §9, na etapa 9 |
+| `./teiu avaliar --fundir [--ef-search 300,1000,exata] [--razoes ...] [--k-rrf ...]` | a etapa 7: recupera as duas pernas numa passada, grava o **material** da varredura e varre pesos e `k` do RRF sobre as listas recuperadas. Cada valor de `--ef-search` é uma perna vetorial; `exata` acrescenta a busca sem índice, que é o teto do modelo |
+| `./teiu avaliar --varrer ARQUIVO` | revarre um material gravado — outra grade de pesos, outro `k` — sem tocar no banco e sem carregar o modelo |
 | `./teiu avaliar [--modelo M] [--pesos 1,1] [--k 60] [--so-lexical\|--so-vetorial]` | relatório de §11 |
 | `./teiu avaliar --so-lexical [--amostra N] [--configuracoes ...] [--aquecer 50]` | como a etapa 4 o implementou: `--so-lexical` é obrigatório enquanto não há perna vetorial, `--amostra` recorta o conjunto de forma determinística, `--aquecer` roda e descarta N consultas antes de medir latência |
 | `./teiu servir [--porta 8000]` | sobe a API |
@@ -943,7 +958,7 @@ inevitável:
 | Alvo | O que se prova |
 |---|---|
 | seleção de termos | limiar de df corta o universal; K respeitado; consulta só de palavras comuns não devolve vazio |
-| fusão RRF | perna vazia não zera; presença nas duas sobe; empate estável; peso zero desliga |
+| fusão RRF | perna vazia não zera; presença nas duas sobe; empate estável; peso zero desliga. **A etapa 7 acrescentou dois**: que o ponto `w = 0` da varredura reproduz a perna sozinha *na vírgula* — a grade contém a própria linha de base —, e que o índice local do material preserva identidade dentro da consulta. O segundo é o único erro que a compressão do material pode introduzir, e ele apagaria em silêncio exatamente o efeito que a fusão existe para produzir |
 | localização do gold | sondas → offsets, com texto sintético e elisão no meio |
 | `Embeddador` falso | dimensão e determinismo, sem carregar pesos |
 | **`fp16` contra `fp32`** | cosseno > 0,999 e ≥95% de sobreposição no top-10 de vizinhos, sobre uma amostra fixa — é o teste que impede a meia-precisão de P-11 degradar sem ninguém ver (pula se não houver GPU) |
@@ -1087,7 +1102,7 @@ Dez etapas. A ordem continua sendo **o que se mede sem embedding vem antes** —
 | 4 | ✅ `./teiu avaliar --so-lexical` nas 2.423 teses | **corrigiu: a régua é 39,7% de recall@20, não 57%. E 73% dos acórdãos certos já estão no conjunto recuperado — §18** |
 | 5 | ✅ Serviço de embedding (P-2, P-11) + teste `fp16`×`fp32` | **258,5 chunks/s medidos no projeto, cosseno mínimo de 0,99999974 — e a truncagem custa 4,4% dos tokens, não 40% — §18** |
 | 6 | ✅ Embedding e índice, 384 dim, corpus inteiro | **1 h 21 min de embedding e 3 min de índice; a perna vetorial sozinha dá MRR 0,233 contra 0,137 da régua, e 0,263 sem índice — §18** |
-| 7 | Fusão + varredura de pesos, `k` e `ef_search` | **o ganho da fusão sobre a etapa 4** — em MRR e nDCG@10, não só em recall |
+| 7 | ✅ Fusão + varredura de pesos, `k` e `ef_search` | **a fusão bate as duas pernas e o teto do modelo: MRR 0,296 contra 0,257 da melhor perna e 0,137 da régua; a varredura de pesos não achou o que ajustar, e `ef_search` 1000 recupera 4,1 dos 5,7 pontos que o índice custava — §18** |
 | 8 | Repetir 6 e 7 com 768 dim, e com um alvo de chunk menor | ~3 h por volta; fecha P-1, [D-002](DECISOES.md) e [D-019](DECISOES.md) com números |
 | 9 | Filtros + `EXPLAIN ANALYZE` das combinações (P-7) | plano do Postgres conferido; decisão sobre desnormalizar |
 | 10 | API + paginação + avaliação final | o número da entrega |
@@ -1103,6 +1118,10 @@ honesto da fase é dizer isso.
 > estava: a perna lexical sozinha recupera dois quintos dos acórdãos no top-20 e, o que importa mais,
 > **73% deles já estão no conjunto que ela traz, mal ordenados.** O que a perna vetorial tem de provar
 > não é achar o que falta — é ordenar o que já veio.
+>
+> **E a etapa 7 respondeu à frase que fecha o parágrafo acima** ("se a fusão não bater a etapa 4 em MRR, o
+> resultado honesto da fase é dizer isso"): bateu, com folga e pareada — **MRR de 0,296 contra 0,137**, 400
+> teses ganhas contra 90 perdidas no recall@20. Ver [D-034](DECISOES.md#d-034).
 
 O que mudou é que **não há mais um "ponto de decisão" antes do qual nada longo pode rodar**. A etapa 8, que
 antes autorizava ou não uma rodada de 12,7 horas, virou simplesmente "rodar de novo com outros
@@ -1592,3 +1611,79 @@ abortada, e o `InFailedSqlTransaction` **substituía a causa no traceback**. Con
 *Fora do escopo, de propósito:* a fusão (etapa 7), a varredura de `m`/`ef_construction`/`ef_search`
 (etapa 7), as 768 dimensões e o alvo de chunk menor (etapa 8). A etapa 6 entrega os vetores, o índice, e o
 número da perna vetorial sozinha.
+
+---
+
+### Etapa 7 — Fusão RRF, e a varredura de pesos, `k` e `ef_search` ✅ *17/08/2026*
+
+Decisão em [D-034](DECISOES.md#d-034). Módulo [`fusao.py`](../src/teiu/fusao.py) e os comandos
+`./teiu avaliar --fundir` e `./teiu avaliar --varrer`. Relatório em
+`relatorios/fase2-avaliacao-20260817-2256.txt`, material da varredura em
+`relatorios/fase2-fusao-20260817-2244.jsonl`.
+
+**O buraco que a etapa achou antes de medir qualquer coisa.** §15 promete varrer "sobre as listas já
+recuperadas", e as execuções gravadas das etapas 4 e 6 **não têm listas**: guardam a posição do ouro em cada
+consulta. Isso basta para a métrica de uma perna sozinha e não basta para fundir duas — fundir é uma
+pergunta sobre **identidade** ("este item está nas duas?"), não sobre acerto. A varredura ganhou artefato
+próprio, o *material*, gravado numa passada de banco por perna e depois reusável de graça. Ver a nota em
+[§8](#8-fusão).
+
+**O resultado — as duas pernas e a fusão, lado a lado, sobre as mesmas 2.423 teses e a mesma passada de
+banco** (é a primeira vez na fase que a coluna de latência é comparável entre as linhas: na etapa 6 a
+comparação era com uma execução de outra tarde):
+
+| | r@1 | r@10 | r@20 | **MRR** | **nDCG@10** | r@20 trecho | mediana | p95 |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| **A · fusão — RRF k 60, pesos 1/1, ef 1000** | **21,2%** | 44,7% | **52,5%** | **0,296** | **0,324** | **33,5%** | 0,86 s | 2,12 s |
+| B · fusão no argmax da grade (w 3, k 500) | 22,0% | 45,9% | 52,0% | 0,301 | 0,333 | 34,9% | 0,86 s | 2,12 s |
+| C · lexical — a régua de [D-031](DECISOES.md#d-031) | 6,1% | 29,3% | 39,7% | 0,137 | 0,163 | 19,6% | 0,82 s | 2,09 s |
+| D · vetorial, HNSW ef 300 (a etapa 6) | 16,8% | 37,2% | 42,8% | 0,233 | 0,260 | 26,9% | 0,02 s | 0,07 s |
+| G · vetorial, HNSW ef 1000 | 18,6% | 40,9% | 46,9% | 0,257 | 0,286 | 29,4% | 0,03 s | 0,05 s |
+| H · vetorial, busca exata — o teto do modelo | 19,0% | 41,7% | 48,5% | 0,263 | 0,293 | 30,2% | 0,18 s | 0,21 s |
+
+**A fusão ganha das duas pernas e ganha do teto do modelo.** Contra a melhor perna servível (G), +5,6 pontos
+de recall@20 e +15% de MRR, com McNemar de 197 ganhas contra 61 perdidas (z = 8,5). Contra a **busca
+exata** — a versão da perna vetorial que o índice não degradou —, +4,0 pontos e 192/94 (z = 5,8). Contra a
+régua, +12,8 pontos e mais que o dobro do MRR (400/90, z = 14,0).
+
+**A varredura de `ef_search`, que era a pendência da etapa 6.** O índice custava 5,7 pontos de recall@20 a
+`ef_search` 300; a pergunta era quanto disso volta se a busca ficar mais cara.
+
+| perna vetorial sozinha | r@20 | MRR | mediana do banco |
+|---|---:|---:|---:|
+| ef 300 | 42,8% | 0,233 | 24 ms |
+| ef 500 | 45,2% | 0,248 | 22 ms |
+| ef 750 | 46,1% | 0,253 | 27 ms |
+| **ef 1000** (o teto do pgvector) | **46,9%** | **0,257** | **35 ms** |
+| busca exata | 48,5% | 0,263 | 184 ms |
+
+**Volta 4,1 dos 5,7 pontos por 11 ms.** O 1,6 ponto que sobra custa cinco vezes a latência, e é o que separa
+uma configuração servível de um teto de referência. `ef_search` 1000 é a escolha.
+
+**A varredura de pesos e `k` não achou o que ajustar — e é esse o resultado.** A grade tem 350 pontos (10
+razões de peso × 7 valores de `k` × 5 pernas vetoriais). O argmax da perna escolhida (w = 3, k = 500) bate o
+ponto de partida de P-6 (w = 1, k = 60) por **0,006 de MRR**, com intervalo de confiança pareado por
+reamostragem de [+0,001, +0,011] — e **perde meio ponto de recall@20** no mesmo par, com McNemar em z = 0,9.
+São duas amostras do mesmo gabarito, não duas configurações. **24 dos 70 pontos da grade empatam com o
+melhor dentro de 0,01 de MRR**, e esticar o `k` do RRF até 20.000 depois da rodada não move nada além de 200:
+a superfície satura. P-6 acertou o chute, e a etapa 7 tem como dizer isso com número.
+
+Daí a regra que ficou no código: **quando o padrão empata com o argmax dentro da tolerância, o padrão é o
+adotado**, e o argmax entra no relatório como linha própria — é o McNemar entre os dois que permite ao
+leitor conferir a regra em vez de confiar nela.
+
+**Parte do ganho de recall é pool maior, e o relatório separa as duas coisas.** Cada perna lê 300 trechos e
+a fusão ordena a união — até 600. A linha "em qualquer posição lida" mostra o pool de cada configuração:
+**83,4% na fusão, 73,0% na lexical, 71,5% na vetorial exata**. O que o pool explica está ali; o que sobra é
+ordenação, que é o que MRR e nDCG@10 medem, e é por isso que a escolha é por MRR.
+
+**A medição que não estava no plano e muda o orçamento de latência.** A perna lexical, na mesma configuração
+da etapa 4 e sobre as mesmas consultas, deu mediana de **0,82 s contra 0,24 s** — e **não esquenta ao longo
+da rodada** (0,82 s no 1º quarto, 0,91 s no 4º), o que descarta cache frio. O que mudou no banco entre as
+duas medições foram os **2,3 GB de vetores e índice** que agora disputam o page cache com os 6,78 GB de
+corpus. A hipótese não foi isolada por experimento e fica como pendência aberta. A consequência já é fato:
+**a fusão herda a latência da perna lexical** — 0,86 s de mediana, dos quais 0,03 s são a perna vetorial.
+
+*Fora do escopo, de propósito:* as 768 dimensões e o alvo de chunk menor (etapa 8), os filtros (etapa 9) e a
+API (etapa 10). A etapa 7 entrega a fusão, os pesos justificados por medição e o material que a etapa 8 vai
+reusar.

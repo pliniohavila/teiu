@@ -166,12 +166,21 @@ def buscar(
     k: int = K,
     ef_search: int = EF_SEARCH,
     com_texto: bool = False,
+    exata: bool = False,
 ) -> Busca:
     """Os `k` chunks mais próximos da consulta, pelo cosseno.
 
     `vetor` pula o modelo — é o que permite testar a parte SQL com um embeddador
     falso, e o que a etapa 7 vai usar para não embeddar a mesma consulta duas
     vezes ao rodar as duas pernas.
+
+    `exata` desliga o índice **nesta sessão** e faz o Postgres varrer a tabela,
+    devolvendo o vizinho verdadeiro. A etapa 6 mediu esse teto rodando *antes* de
+    criar o índice, o que não é repetível depois — e a etapa 7 precisa dele como
+    perna varrível, para saber se algum `ef_search` recupera os 5,7 pontos de
+    recall@20 que o HNSW custou. Desligar por sessão mede a mesma coisa sem
+    derrubar 1,3 GB de índice e reconstruí-lo em seguida. A latência que sai daí
+    é a da varredura, e o relatório carimba isso.
     """
     versao = versao or chunking.versao()
     modelo = modelo or (getattr(embeddador, "rotulo", None) if embeddador else None) \
@@ -208,6 +217,8 @@ def buscar(
     marca = time.monotonic()
     with conn.cursor() as cur:
         cur.execute("SELECT set_config('hnsw.ef_search', %s, true)", (str(efetivo),))
+        if exata:
+            cur.execute("SELECT set_config('enable_indexscan', 'off', true)")
         cur.execute(sql, {"vetor": vetor_para_texto(vetor), "k": k, "versao": versao})
         linhas = cur.fetchall()
     resultado.segundos = time.monotonic() - marca

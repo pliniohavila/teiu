@@ -931,3 +931,86 @@ isso e entregar a perna vetorial. Fica **fora** desta etapa, de propósito: a fu
 300 ms que P-5 pôs como gatilho de contingência. O p95 da perna vetorial é **0,06 s**: onze vezes dentro do
 orçamento. Numa busca híbrida, quem gasta o tempo é o `tsvector`, não o `pgvector` — e a contingência de
 P-5 (BM25) passa a ser sobre a perna lexical especificamente, não sobre "a busca".
+
+---
+
+## D-034 — 2026-08-17 22:57 — A fusão RRF bate as duas pernas e o teto do modelo; a varredura de pesos não achou o que ajustar · vigente
+
+Implementa a **etapa 7 de §15** de [plano-fase-2.md](plano-fase-2.md). Módulo
+[`src/teiu/fusao.py`](../src/teiu/fusao.py) e os comandos `./teiu avaliar --fundir` e
+`./teiu avaliar --varrer`. Números completos em [§18](plano-fase-2.md).
+
+**Contexto.** As duas pernas existiam e estavam medidas: a lexical em 39,7% de recall@20 e MRR de 0,137
+([D-031](#d-031)), a vetorial em 42,8% e 0,233 ([D-033](#d-033)). A etapa 6 tinha deixado três perguntas
+abertas e material para responder às três — 377 teses que só a vetorial acha no top-20 e 303 que só a
+lexical acha; 5,7 pontos de recall que o índice HNSW custou contra a busca exata; e o `k` e os pesos do RRF,
+que P-6 fixou em 60 e 1,0/1,0 sem medição nenhuma por trás.
+
+**Decisão.**
+
+1. **A configuração da fusão é a de P-6, sem mudança: RRF com `k = 60` e pesos 1,0/1,0** — com `ef_search`
+   **1000** na perna vetorial. Não porque a varredura não rodou, e sim porque ela rodou e **não achou o que
+   ajustar** (ver abaixo).
+2. **`ef_search` é o parâmetro que de fato importa, e 1000 é o ponto**: 300 → 1000 vale +4,1 pontos de
+   recall@20 na perna sozinha (42,8% → 46,9%) por 11 ms de mediana (24 → 35 ms). A busca exata dá 48,5% a
+   **184 ms** — cinco vezes mais lenta por 1,6 ponto, e é teto de referência, não configuração servível.
+3. **A varredura roda sobre um artefato próprio, o *material*, que a etapa teve de inventar.** §15 promete
+   varrer "sobre as listas já recuperadas", e as execuções gravadas das etapas 4 e 6 **não têm listas** —
+   guardam a posição do ouro, que basta para medir uma perna sozinha e não basta para fundir duas. Fundir
+   exige identidade: o item que sobe é o que aparece nas duas listas. `./teiu avaliar --fundir` recupera uma
+   vez por perna e grava o material; `--varrer` refaz qualquer grade depois, sem banco e sem modelo.
+4. **As listas são gravadas em índice local por consulta**, e não em UUID. Um milhão e meio de UUIDs seriam
+   ~100 MB de hexadecimal e um dicionário de chunk para acórdão maior que o próprio dado; em índice local o
+   material das seis pernas ficou em **24,4 MB** e virou autossuficiente. A identidade que a fusão precisa é
+   sempre dentro de uma consulta.
+5. **A varredura escolhe pelo platô, e não pelo argmax.** Quando o ponto de partida de P-6 empata com o
+   melhor da grade dentro de 0,01 de MRR, ele é o adotado, e o argmax entra no relatório como linha própria
+   para que o McNemar entre os dois fique visível. Uma varredura que sempre adota o próprio argmax não tem
+   como reportar "não havia o que ajustar".
+6. **`busca_vetorial.buscar` ganhou `exata=True`**, que desliga o índice na sessão. A etapa 6 mediu o teto do
+   modelo rodando *antes* de criar o índice, o que não é repetível depois; a etapa 7 precisava dele como
+   perna varrível e não ia derrubar 1,3 GB de índice para reconstruí-lo em seguida.
+
+**O que a etapa mediu, e o que os números dizem.**
+
+| sobre as mesmas 2.423 teses | r@1 | r@20 | **MRR** | **nDCG@10** | r@20 trecho | mediana |
+|---|---:|---:|---:|---:|---:|---:|
+| **A · fusão — RRF k 60, pesos 1/1, ef 1000** | **21,2%** | **52,5%** | **0,296** | **0,324** | **33,5%** | 0,86 s |
+| B · fusão no argmax da grade (w 3, k 500) | 22,0% | 52,0% | 0,301 | 0,333 | 34,9% | 0,86 s |
+| C · lexical — a régua de [D-031](#d-031) | 6,1% | 39,7% | 0,137 | 0,163 | 19,6% | 0,82 s |
+| G · vetorial, HNSW ef 1000 | 18,6% | 46,9% | 0,257 | 0,286 | 29,4% | 0,03 s |
+| H · vetorial, busca exata — o teto do modelo | 19,0% | 48,5% | 0,263 | 0,293 | 30,2% | 0,18 s |
+
+**A fusão bate a melhor perna sozinha, e bate também o teto do modelo.** Contra a vetorial com índice, são
++5,6 pontos de recall@20 e +15% de MRR, com McNemar de 197 ganhas contra 61 perdidas (z = 8,5). Contra a
+**busca exata** — que recupera mais do que qualquer configuração do índice — são +4,0 pontos e 192/94
+(z = 5,8). Era a pergunta que decidia a etapa: a fusão não estava competindo com a perna vetorial degradada
+pelo índice, e ganha da versão dela sem degradação nenhuma.
+
+**A varredura não achou o que ajustar, e isso é o resultado.** O argmax da grade de 350 pontos (w = 3,
+k = 500) bate o ponto de partida de P-6 por **0,006 de MRR** — intervalo de confiança pareado por
+reamostragem de [+0,001, +0,011] — e, no mesmo par de consultas, **perde meio ponto de recall@20**, com
+McNemar em z = 0,9. Adotá-lo seria ajustar a terceira casa decimal a este gabarito. **24 dos 70 pontos da
+grade da perna escolhida empatam com o melhor dentro de 0,01 de MRR**, e a superfície satura: esticar o `k`
+do RRF até 20.000 não move nada depois de 200. A fusão é robusta à escolha de pesos, e quem reproduzir a
+fase não precisa acertar o parâmetro na mosca.
+
+**Parte do ganho de recall é pool maior, e o relatório diz isso.** Cada perna lê 300 trechos e a fusão
+ordena a união — até 600. A linha "em qualquer posição lida" separa as duas coisas: **83,4% na fusão contra
+73,0% na lexical e 71,5% na vetorial exata**. O que o pool maior explica está aí; o que sobra é ordenação, e
+é o que MRR e nDCG@10 medem — e é por isso que o campeão é escolhido por MRR e não por recall.
+
+**Uma medição que ninguém tinha feito e que muda o orçamento de latência.** A perna lexical, na mesma
+configuração da etapa 4 e sobre as mesmas consultas, teve mediana de **0,82 s contra 0,24 s** — e **não
+esquenta ao longo da rodada** (0,82 s no primeiro quarto, 0,91 s no último), o que exclui cache frio como
+explicação. O que mudou no banco entre uma medição e outra foram os 2,3 GB de vetores e índice HNSW que
+agora disputam o page cache com os 6,78 GB de corpus. A hipótese é essa, e **não foi isolada por
+experimento** — fica como pendência. O que já é fato é a consequência: **a fusão herda a latência da perna
+lexical** (mediana de 0,86 s, dos quais 0,03 s são a vetorial), e o orçamento de p95 de P-5 passa a ser uma
+questão da perna lexical dentro da busca híbrida, não uma questão da busca.
+
+**Consequência.** A Fase 2 tem a busca híbrida que ela existe para provar, com recall medido e não
+presumido: **52,5% de recall@20 e MRR de 0,296, contra 39,7% e 0,137 da régua** — +12,8 pontos e mais que o
+dobro do MRR. A etapa 8 rechunkará e trocará a dimensão para 768 sobre este mesmo material, e a comparação
+já tem forma: é a mesma varredura, sobre listas recuperadas do mesmo jeito, e o custo dela é uma passada de
+banco por perna.

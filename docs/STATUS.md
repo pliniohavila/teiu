@@ -4,10 +4,67 @@
 > Detalhe de fase concluída vive no plano da fase, não aqui.
 > Histórico de levas anteriores a "Onde parou": `git log`, [DECISOES.md](DECISOES.md).
 
-**Última atualização:** 2026-08-17 21:00
-**Commit:** e79014b — Fase 2 etapa 6: o corpus vira vetor, e a perna vetorial ordena melhor
+**Última atualização:** 2026-08-17 23:00
+**Commit:** bd18236 — docs: STATUS aponta para o commit desta leva (a etapa 7 ainda não foi commitada)
 
 ## Onde parou
+
+**Etapa 7 da Fase 2 concluída — a busca híbrida existe, bate as duas pernas e bate o teto do modelo.**
+Módulo [`src/teiu/fusao.py`](../src/teiu/fusao.py) e os comandos `./teiu avaliar --fundir` e
+`./teiu avaliar --varrer`. A decisão está em [D-034](DECISOES.md), e os números em
+[§18 do plano da fase](plano-fase-2.md). Relatório: `relatorios/fase2-avaliacao-20260817-2256.txt`.
+
+**O que a etapa achou antes de medir qualquer coisa:** §15 promete varrer "sobre as listas já recuperadas",
+e as execuções gravadas das etapas 4 e 6 **não têm listas** — guardam a posição do ouro. Isso basta para
+medir uma perna sozinha e não basta para fundir duas: fundir é pergunta sobre **identidade**, não sobre
+acerto. A varredura ganhou artefato próprio (o *material*, 24,4 MB para seis pernas, em índice local por
+consulta), pago numa passada de banco por perna e reusável de graça depois.
+
+**O resultado, sobre as mesmas 2.423 teses e — pela primeira vez na fase — a mesma passada de banco:**
+
+| | r@1 | r@20 | **MRR** | **nDCG@10** | r@20 trecho | mediana |
+|---|---:|---:|---:|---:|---:|---:|
+| **A · fusão — RRF k 60, pesos 1/1, ef 1000** | **21,2%** | **52,5%** | **0,296** | **0,324** | **33,5%** | 0,86 s |
+| C · lexical — a régua de [D-031](DECISOES.md) | 6,1% | 39,7% | 0,137 | 0,163 | 19,6% | 0,82 s |
+| G · vetorial, HNSW ef 1000 | 18,6% | 46,9% | 0,257 | 0,286 | 29,4% | 0,03 s |
+| H · vetorial, busca exata — o teto do modelo | 19,0% | 48,5% | 0,263 | 0,293 | 30,2% | 0,18 s |
+
+**A fusão ganha do teto do modelo, e é isso que fecha a pergunta da fase.** Não estava competindo com uma
+perna vetorial degradada pelo índice: contra a busca **exata** são +4,0 pontos de recall@20 e McNemar de
+192/94 (z = 5,8). Contra a régua, +12,8 pontos e mais que o dobro do MRR (400/90, z = 14,0).
+
+**A varredura de pesos não achou o que ajustar — e é esse o resultado.** O argmax dos 350 pontos (w 3,
+k 500) bate o ponto de partida de P-6 (w 1, k 60) por **0,006 de MRR** (IC95 pareado [+0,001, +0,011]) e
+**perde meio ponto de recall@20** no mesmo par (z = 0,9). **24 dos 70 pontos da grade empatam dentro de 0,01
+de MRR**, e esticar o `k` do RRF até 20.000 não move nada depois de 200. P-6 acertou o chute, e agora há
+número para dizer isso. Virou regra no código: **quando o padrão empata com o argmax dentro da tolerância, o
+padrão é o adotado** — e o argmax entra no relatório como linha própria, para o McNemar entre os dois ficar
+conferível.
+
+**`ef_search` é o parâmetro que importava.** 300 → 1000 devolve **4,1 dos 5,7 pontos** que o índice custava
+(42,8% → 46,9% na perna sozinha) por 11 ms (24 → 35 ms). A busca exata dá 48,5% a **184 ms**: cinco vezes a
+latência por 1,6 ponto. Teto de referência, não configuração servível — e `busca_vetorial.buscar` ganhou
+`exata=True`, que desliga o índice na sessão, para que esse teto seja remedível sem derrubar 1,3 GB de
+índice.
+
+**Uma medição que ninguém tinha feito e que muda o orçamento de latência.** A perna lexical, mesma
+configuração da etapa 4 e mesmas consultas, deu **0,82 s de mediana contra 0,24 s** — e **não esquenta ao
+longo da rodada** (0,82 s no 1º quarto, 0,91 s no 4º), o que descarta cache frio. O que mudou no banco
+foram os 2,3 GB de vetores e índice disputando page cache com 6,78 GB de corpus. **A hipótese não foi
+isolada por experimento** e entra como pendência. O fato já é: **a fusão herda a latência da lexical** —
+0,86 s de mediana, dos quais 0,03 s são a vetorial.
+
+**Parte do ganho de recall é pool maior, e o relatório separa as duas coisas:** cada perna lê 300 trechos e
+a fusão ordena a união, até 600. "Em qualquer posição lida" dá **83,4% (fusão) contra 73,0% (lexical) e
+71,5% (vetorial exata)**. O que sobra depois disso é ordenação, que é o que MRR e nDCG@10 medem — e por isso
+a escolha é por MRR.
+
+Testes: **206 passando** (182 mais 24 novos). Além dos quatro que §13 nomeia, dois que sustentam o número:
+**o ponto w = 0 da grade reproduz a perna sozinha na vírgula** (a varredura contém a própria linha de base)
+e **o índice local preserva identidade dentro da consulta** — o único erro que a compressão do material
+pode introduzir, e que apagaria em silêncio exatamente o efeito que a fusão existe para produzir.
+
+## Onde parou (leva anterior, 2026-08-17 21:00)
 
 **Etapa 6 da Fase 2 concluída — o corpus inteiro virou vetor, o índice existe, e a perna vetorial bate a
 régua.** Módulos [`src/teiu/embeddar.py`](../src/teiu/embeddar.py) e
@@ -368,18 +425,20 @@ plano de desenvolvimento ganhou caixas de progresso por fase.
   `fp16` conferido ([D-032](DECISOES.md)).
 - ~~Etapa 6 — embedding e índice, 384 dimensões, corpus inteiro~~ — concluída em 2026-08-17: **1 h 21 min**,
   índice em 2 min 55 s, e a perna vetorial dá **MRR 0,233** contra 0,137 da régua ([D-033](DECISOES.md)).
-- **Etapa 7 — fusão RRF (P-6) e a varredura de pesos, `k` e `ef_search`.** Função pura `fundir`, testável
-  sem banco, e a varredura rodando sobre as listas **já recuperadas** — as duas execuções gravadas
-  (`fase2-avaliacao-20260817-1715` e `-2049`) têm as mesmas 2.423 consultas na mesma ordem, então milhares
-  de combinações de peso custam segundos e nenhuma ida ao banco. **O alvo numérico mudou de dono**: não é
-  mais 0,137/0,163 da perna lexical, é **0,233 de MRR e 0,260 de nDCG@10** da perna vetorial — e 0,263/0,293
-  se a varredura de `ef_search` recuperar o que o índice custou. A fusão precisa bater a **melhor perna
-  sozinha**, não a régua antiga. Material existe: 303 teses que só a lexical acha no top-20.
-- Depois: a etapa 8, com 768 dimensões e um alvo de chunk menor — ~3 h por volta, e é ela que fecha P-1,
-  [D-002](DECISOES.md) e [D-019](DECISOES.md) com números. **Atenção a uma armadilha já identificada e já
-  travada**: duas versões de chunking vivas ao mesmo tempo, embeddadas sob o mesmo rótulo de modelo,
-  dividiriam o mesmo espaço vetorial e o mesmo índice sem sintoma nenhum. `./teiu verificar` reprova isso
-  desde a etapa 6; o rótulo do modelo vai precisar carregar a versão de chunking.
+- ~~Etapa 7 — fusão RRF (P-6) e a varredura de pesos, `k` e `ef_search`~~ — concluída em 2026-08-17:
+  **MRR 0,296 e recall@20 de 52,5%**, batendo a melhor perna sozinha e o teto do modelo. Os pesos de P-6
+  sobreviveram à varredura ([D-034](DECISOES.md)).
+- **Etapa 8 — repetir 6 e 7 com 768 dimensões e com um alvo de chunk menor.** ~3 h por volta, e é ela que
+  fecha P-1, [D-002](DECISOES.md) e [D-019](DECISOES.md) com números. **A comparação já tem forma**: é a
+  mesma varredura, sobre listas recuperadas do mesmo jeito, e o material da etapa 7
+  (`relatorios/fase2-fusao-20260817-2244.jsonl`) é o termo de comparação — `--varrer` reemite os números
+  dele sem tocar no banco. **Atenção a uma armadilha já identificada e já travada**: duas versões de
+  chunking vivas ao mesmo tempo, embeddadas sob o mesmo rótulo de modelo, dividiriam o mesmo espaço
+  vetorial e o mesmo índice sem sintoma nenhum. `./teiu verificar` reprova isso desde a etapa 6; o rótulo
+  do modelo vai precisar carregar a versão de chunking.
+- Depois: a etapa 9 (filtros e `EXPLAIN ANALYZE` das combinações, P-7) e a etapa 10 (API e paginação). A
+  fusão já está pronta para receber filtro dentro de cada perna, que é o que P-7 exige — nenhuma das duas
+  pernas conhece a outra.
 
 ## Pendências abertas
 
@@ -424,14 +483,27 @@ plano de desenvolvimento ganhou caixas de progresso por fase.
   **A etapa 6 mudou a leitura disto** ([D-033](DECISOES.md)): o p95 da perna vetorial é **0,06 s** — onze
   vezes dentro do orçamento. Numa busca híbrida quem gasta o tempo é o `tsvector`, e a contingência de P-5
   passa a ser sobre a perna lexical especificamente, não sobre "a busca".
-- **O índice HNSW custa 5,7 pontos de recall@20**, medido na etapa 6: 48,5% na busca exata contra 42,8%
-  com `m=16`, `ef_construction=64`, `ef_search=300` (z = −10,0). Compra 8× de latência — 186 ms contra
-  24 ms de mediana. Não é defeito, é o compromisso que a etapa 7 existe para varrer; fica registrado que a
-  busca **exata** é viável nesta escala e é o teto contra o qual qualquer ajuste do índice se mede.
+- ~~O índice HNSW custa 5,7 pontos de recall@20~~ — tratado em 2026-08-17 na etapa 7
+  ([D-034](DECISOES.md)): a varredura de `ef_search` devolve **4,1 dos 5,7 pontos por 11 ms** (42,8% a
+  `ef_search` 300, **46,9% a 1000**, com a mediana do banco indo de 24 ms para 35 ms). O 1,6 ponto que
+  sobra até a busca exata custa cinco vezes a latência (184 ms) e fica como teto de referência. `m` e
+  `ef_construction` **não** foram varridos — mexer neles exige reconstruir o índice, e a etapa 8 já vai
+  reconstruí-lo por outro motivo; é lá que a varredura deles cabe de graça.
+- **A perna lexical está 3,4× mais lenta do que na etapa 4, e a causa é hipótese, não medição.** Mesma
+  configuração, mesmas 2.423 consultas: **0,82 s de mediana contra 0,24 s**, e **sem esquentar ao longo da
+  rodada** (0,82 s no 1º quarto, 0,91 s no 4º), o que descarta cache frio. O que mudou no banco entre as
+  duas medições foram os **2,3 GB de vetores e índice HNSW** disputando page cache com os 6,78 GB de
+  corpus. **Não foi isolado por experimento** — isolar exigiria medir a perna lexical num banco sem os
+  vetores. É a pendência de latência mais cara que a fase tem, porque **a fusão herda essa mediana**
+  (0,86 s, dos quais 0,03 s são a perna vetorial), e porque ela recoloca o gatilho de P-5 em cima da perna
+  lexical dentro da busca híbrida.
 - **O viés do acórdão grande é pior na perna vetorial**: 48,7% de recall@20 nos de 41+ chunks contra 23,4%
   nos de 5–12 — **2,08×**, contra 1,45× da perna lexical. E o viés de colegiado também: Plenário/câmaras
   passa de 2,0× para 2,2×. As duas pernas ranqueiam por chunk, mas a vetorial premia mais a repetição
-  temática dentro do mesmo documento. Aviso direto para o desenho da fusão (P-6).
+  temática dentro do mesmo documento. Aviso direto para o desenho da fusão (P-6) — que a etapa 7
+  **não** resolveu: a fusão herda o viés das duas pernas, e P-6 continua ordenando acórdão pelo melhor
+  chunk, nunca pela soma, que é a única defesa que existe hoje. Normalizar por tamanho continua candidato,
+  e não foi medido.
 - **A etapa 8 vai ter duas versões de chunking vivas, e elas não podem dividir o mesmo rótulo de modelo.**
   A tabela de embeddings não tem coluna de versão — o `chunk_id` já é de uma versão só —, mas duas versões
   embeddadas sob o mesmo `modelo` cairiam no mesmo espaço vetorial e no mesmo índice HNSW, e metade dos

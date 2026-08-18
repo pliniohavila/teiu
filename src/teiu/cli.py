@@ -27,6 +27,7 @@ from datetime import date, datetime
 from pathlib import Path
 
 from . import (atualizacao, avaliacao, avaliar, busca_lexical, busca_vetorial,
+               fusao,
                chunking, config, db, download, embeddar, embedding, gold,
                indexacao, ingestao, manifesto, medicao, verificacao)
 
@@ -580,19 +581,25 @@ def cmd_avaliacao_teto(args) -> int:
 
 
 def cmd_avaliar(args) -> int:
-    """A avaliação de §11 — a régua da fase (etapa 4) e a perna vetorial (etapa 6).
+    """A avaliação de §11 — as duas pernas sozinhas e a fusão delas.
 
-    A fusão continua fora: pedir fusão devolveria um número que parece de fusão e
-    é de outra coisa. Ela é a etapa 7. Por isso um dos dois modos é obrigatório —
-    `--so-lexical` ou `--so-vetorial` —, e o relatório carimba qual perna mediu.
+    Nenhum modo é padrão, e isso é de propósito: um relatório de busca que não
+    diga qual perna mediu é um número sem referência. `--so-lexical` é a régua da
+    etapa 4, `--so-vetorial` é a etapa 6, `--fundir` é a etapa 7 — e o relatório
+    carimba a escolha no cabeçalho de §11.
     """
     versao = _versao_de(args)
     if args.reemitir:
         return _reemitir(args)
-    if not (args.so_lexical or args.so_vetorial):
-        print("erro: a fusão é da etapa 7 de §15. Use `--so-lexical` (a régua, "
-              "D-031) ou `--so-vetorial` (a etapa 6).", file=sys.stderr)
+    if args.varrer:
+        return _varrer(args)
+    if not (args.so_lexical or args.so_vetorial or args.fundir):
+        print("erro: escolha a perna. `--so-lexical` é a régua (D-031), "
+              "`--so-vetorial` é a etapa 6 e `--fundir` é a etapa 7.",
+              file=sys.stderr)
         return 1
+    if args.fundir:
+        return _avaliar_fundir(args, versao)
     if args.so_vetorial:
         return _avaliar_vetorial(args, versao)
 
@@ -715,7 +722,9 @@ def _avaliar_vetorial(args, versao: str) -> int:
             modelo=nome,
             # O efetivo, não o pedido: com profundidade 300 e `--ef-search 100`,
             # quem rodou foi 300, e é 300 que tem de ficar gravado na execução.
-            ef_search=busca_vetorial.ef_efetivo(args.ef_search, args.profundidade),
+            ef_search=busca_vetorial.ef_efetivo(
+                _ef_searches(args.ef_search)[0][0], args.profundidade
+            ),
             indice=indice,
         )
         if not indice:
@@ -760,6 +769,240 @@ def _avaliar_vetorial(args, versao: str) -> int:
             aquecimento=aquecidas,
         )
     return _fechar_avaliacao(texto, rodadas, args, versao, total, aquecidas)
+
+
+def _ef_searches(texto: str) -> list[tuple[int, bool]]:
+    """`"300,1000,exata"` vira `[(300, False), (1000, False), (0, True)]`.
+
+    Cada item é uma perna vetorial da varredura. `exata` é a busca sem índice —
+    o teto do modelo —, e ela entra como valor de `ef_search` porque é
+    exatamente isso que a etapa 7 varre: quanto do que o HNSW cortou volta se a
+    busca ficar mais cara.
+    """
+    saida: list[tuple[int, bool]] = []
+    for pedaco in str(texto).split(","):
+        pedaco = pedaco.strip().lower()
+        if not pedaco:
+            continue
+        saida.append((0, True) if pedaco in ("exata", "exato")
+                     else (int(pedaco), False))
+    return saida or [(busca_vetorial.EF_SEARCH, False)]
+
+
+def _nome_da_perna(ef_search: int, exata: bool) -> str:
+    return "vetorial exata" if exata else f"vetorial ef {ef_search}"
+
+
+def _grade_da_varredura(args) -> tuple[tuple[float, ...], tuple[int, ...]]:
+    razoes = (tuple(float(x) for x in args.razoes.split(",") if x.strip())
+              if args.razoes else fusao.RAZOES)
+    ks = (tuple(int(x) for x in args.k_rrf.split(",") if x.strip())
+          if args.k_rrf else fusao.KS_RRF)
+    return razoes, ks
+
+
+def _relatorio_da_fusao(conn, material, k, profundidade, ano_inicial, total,
+                        aquecidas, razoes, ks):
+    """A varredura, as pernas sozinhas e a fusão vencedora — um relatório só.
+
+    As três configurações que §11 exige lado a lado saem **da mesma passada de
+    banco**, e essa é a diferença de desenho em relação à etapa 6. Lá a
+    comparação era com uma execução de outra tarde (`--contra`), e a coluna de
+    latência não era comparável entre as linhas — dois estados de cache. Aqui as
+    pernas sozinhas são reconstruídas do mesmo material que a fusão usa, então a
+    latência de cada linha foi medida no mesmo banco, no mesmo minuto.
+    """
+    lexical = material.lexicais()[0]
+    pontos: list = []
+    for vetorial in material.vetoriais():
+        pontos += fusao.varrer(material, lexical, vetorial, razoes, ks, k)
+
+    # O campeão sai de entre as pernas que **usam o índice**, e a busca exata
+    # fica na tabela como teto. Não é timidez: sem índice o pgvector varre 1,2
+    # milhão de vetores por consulta, e isso não é uma configuração que a API da
+    # etapa 10 possa servir. Pôr o teto no cabeçalho como "a fusão desta fase"
+    # seria carimbar um sistema que ninguém vai rodar.
+    com_indice = [p for p in pontos
+                  if not fusao.configuracao_da_perna(material, p.vetorial).exata]
+    escolhido, campeao = fusao.escolher(com_indice or pontos, "mrr", k)
+    rodadas = [fusao.rodada(material, escolhido.configuracao)]
+    if escolhido is not campeao:
+        # O argmax entra como linha própria, e não como nota de rodapé: é o
+        # McNemar entre ele e o escolhido que mostra se a regra de "não trocar o
+        # padrão por ruído" custou alguma coisa. Escondê-lo seria pedir que o
+        # leitor confiasse na regra em vez de conferi-la.
+        rodadas.append(fusao.rodada(material, campeao.configuracao))
+    rodadas += [fusao.rodada_de_perna(material, lexical)] + [
+        fusao.rodada_de_perna(material, nome) for nome in material.vetoriais()
+    ]
+    texto = avaliar.relatorio(
+        conn, rodadas, material.meta.get("versao", ""), k=k,
+        profundidade=profundidade, ano_inicial=ano_inicial, total_recorte=total,
+        aquecimento=aquecidas,
+        extra=fusao.relatorio_varredura(pontos, material, lexical, k, ks, razoes),
+    )
+    return texto, rodadas
+
+
+def _avaliar_fundir(args, versao: str) -> int:
+    """Etapa 7 de §15: as duas pernas numa passada, e a varredura em cima delas.
+
+    O que a etapa descobriu ao começar: §15 promete varrer "sobre as listas já
+    recuperadas", e as execuções gravadas das etapas 4 e 6 **não têm listas** —
+    elas guardam a posição do ouro, que basta para medir uma perna sozinha e não
+    basta para fundir duas (ver o cabeçalho de `fusao.py`). Por isso este comando
+    recupera de novo: uma passada por perna, com o coletor montando o material da
+    varredura no caminho. Depois disso, milhares de combinações custam segundos —
+    e `--varrer` as refaz de graça, sem banco.
+    """
+    nome = args.modelo or config.MODELO_EMBEDDING
+    if nome not in embedding.MODELOS:
+        print(f"erro: modelo desconhecido: {nome!r}", file=sys.stderr)
+        return 1
+    razoes, ks = _grade_da_varredura(args)
+    pedidas = _ef_searches(args.ef_search)
+
+    embeddador = _embeddador_aquecido(nome, args.dispositivo)
+    with db.conectar() as conn:
+        if not busca_lexical.total_chunks_da_df(conn, versao):
+            print("erro: lexema_df vazia para esta versão — rode "
+                  "`./teiu lexemas --recalcular`", file=sys.stderr)
+            return 1
+        vetores = busca_vetorial.quantos_vetores(conn, nome)
+        if not vetores:
+            print(f"erro: nenhum vetor de {nome} no banco — rode `./teiu embeddar` "
+                  "(etapa 6)", file=sys.stderr)
+            return 1
+        indice = busca_vetorial.existe_indice(conn, nome) or ""
+        if not indice and any(not exata for _, exata in pedidas):
+            print("!! sem índice HNSW: toda perna vetorial desta rodada é exata,\n"
+                  "   e o `ef_search` pedido não muda nada. Rode `./teiu indexar`.\n",
+                  flush=True)
+
+        conjunto = avaliar.casos(conn, versao, args.ano_inicial, args.amostra)
+        if not conjunto:
+            print("erro: nenhuma tese casada no recorte — rode "
+                  "`./teiu avaliacao carregar`", file=sys.stderr)
+            return 1
+        total = avaliar.total_do_recorte(conn, args.ano_inicial)
+        com_gold = sum(1 for c in conjunto if c.tem_gold)
+        print(f"{len(conjunto):,} consultas de {total:,} teses do recorte "
+              f"({com_gold:,} com gold de trecho), fusão RRF, "
+              f"{1 + len(pedidas)} pernas, versão {versao}\n", flush=True)
+
+        lexical = avaliar.GRADE[0]
+        aquecidas = avaliar.aquecer(
+            conn, conjunto, lexical, versao, args.aquecer,
+            profundidade=args.profundidade,
+        )
+        if aquecidas.quantas:
+            print(f"  {aquecidas.quantas} consultas de aquecimento, descartadas "
+                  f"(mediana fria {aquecidas.mediana:.2f}s)\n", flush=True)
+
+        coletor = fusao.Coletor()
+        material = fusao.Material()
+
+        # A perna lexical primeiro, e uma só: a régua de D-031. Varrer
+        # configurações lexicais aqui multiplicaria a passada de banco mais cara
+        # da fase por nada — a etapa 4 já mediu que a diferença entre elas é
+        # ruído.
+        rodada = avaliar.rodar(
+            conn, conjunto, lexical, versao, k=args.k,
+            profundidade=args.profundidade, rotulo="lexical",
+            coletor=coletor, nome_no_material="lexical",
+        )
+        material.pernas.append({
+            "nome": "lexical", "perna": "lexical", "limiar": lexical.limiar,
+            "termos": lexical.termos, "teto": lexical.teto,
+            "segundos": round(rodada.segundos, 3),
+        })
+
+        vistas: set = set()
+        for ef_search, exata in pedidas:
+            configuracao = busca_vetorial.Configuracao(
+                modelo=nome,
+                ef_search=busca_vetorial.ef_efetivo(ef_search or args.profundidade,
+                                                    args.profundidade),
+                indice="" if exata else indice,
+            )
+            rotulo = _nome_da_perna(configuracao.ef_search, exata)
+            if rotulo in vistas:
+                # O piso de `ef_efetivo` faz 100 e 200 aterrissarem os dois em
+                # 300 quando a profundidade é 300. São a mesma perna, e medi-la
+                # duas vezes gastaria uma passada de banco para sobrescrever a
+                # anterior no material.
+                print(f"  ({rotulo} já foi medida — `ef_search` {ef_search} cai no "
+                      f"piso do k de leitura, {args.profundidade})", flush=True)
+                continue
+            vistas.add(rotulo)
+            rodada = avaliar.rodar(
+                conn, conjunto, configuracao, versao, k=args.k,
+                profundidade=args.profundidade, rotulo=rotulo,
+                embeddador=embeddador, coletor=coletor, nome_no_material=rotulo,
+            )
+            material.pernas.append({
+                "nome": rotulo, "perna": "vetorial", "modelo": nome,
+                "ef_search": configuracao.ef_search,
+                "indice": configuracao.indice,
+                "segundos": round(rodada.segundos, 3),
+            })
+
+        material.consultas = coletor.consultas
+        material.meta = {
+            "versao": versao, "k": args.k, "profundidade": args.profundidade,
+            "ano_inicial": args.ano_inicial, "consultas": len(conjunto),
+            "total_recorte": total, "emitido_em": datetime.now(),
+        }
+        # O material é gravado **antes** do relatório, e não depois: as passadas
+        # de banco acima são a parte cara e irrepetível da etapa, e a varredura
+        # que vem a seguir é minutos de CPU que `--varrer` refaz de graça. Se
+        # algo estourar na montagem do relatório, o que custou meia hora já está
+        # no disco.
+        caminho = fusao.salvar(
+            material,
+            config.RELATORIOS_DIR / f"fase2-fusao-{datetime.now():%Y%m%d-%H%M}",
+        )
+        texto, rodadas = _relatorio_da_fusao(
+            conn, material, args.k, args.profundidade, args.ano_inicial,
+            total, aquecidas, razoes, ks
+        )
+
+    codigo = _fechar_avaliacao(texto, rodadas, args, versao, total, aquecidas)
+    tamanho = caminho.stat().st_size / 1024 ** 2
+    print(f"material da varredura em {caminho.relative_to(config.RAIZ)} "
+          f"({tamanho:,.1f} MB) — `./teiu avaliar --varrer "
+          f"{caminho.relative_to(config.RAIZ)}` revarre sem banco")
+    return codigo
+
+
+def _varrer(args) -> int:
+    """Revarre um material gravado. Nenhuma busca roda, nenhum modelo carrega.
+
+    É o que a varredura existe para permitir: mudar a grade de pesos, apertar o
+    `k` em torno do ótimo ou acrescentar uma métrica não pode custar as duas
+    passadas de banco de novo.
+    """
+    caminho = Path(args.varrer)
+    if not caminho.is_absolute():
+        caminho = config.RAIZ / caminho
+    material = fusao.carregar(caminho)
+    razoes, ks = _grade_da_varredura(args)
+    print(f"revarrendo {caminho.with_suffix('').name}: "
+          f"{len(material.pernas)} pernas × {len(material.consultas):,} consultas, "
+          f"recuperadas em {material.meta.get('emitido_em', '?')}\n")
+    # Os parâmetros de leitura vêm do **material**, e não da linha de comando:
+    # revarrer não pode reinterpretar com outro `k` uma lista que foi recuperada
+    # com o `k` de lá. O que a linha de comando escolhe é a grade da fusão.
+    meta = material.meta
+    with db.conectar() as conn:
+        texto, rodadas = _relatorio_da_fusao(
+            conn, material, meta.get("k", args.k),
+            meta.get("profundidade", args.profundidade), meta.get("ano_inicial"),
+            meta.get("total_recorte"), avaliar.Aquecimento(quantas=0), razoes, ks,
+        )
+    print(texto)
+    _salvar_relatorio(texto, "fase2-avaliacao")
+    return 0
 
 
 def _pareavel(rodada, conjunto) -> bool:
@@ -1061,7 +1304,20 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--so-lexical", action="store_true",
                    help="mede só a perna lexical — a régua da fase (D-031)")
     p.add_argument("--so-vetorial", action="store_true",
-                   help="mede só a perna vetorial (etapa 6); a fusão é a etapa 7")
+                   help="mede só a perna vetorial (etapa 6)")
+    p.add_argument("--fundir", action="store_true",
+                   help="a etapa 7: mede as duas pernas numa passada só, grava o "
+                        "material e varre pesos e k do RRF sobre as listas "
+                        "recuperadas")
+    p.add_argument("--varrer", default=None, metavar="ARQUIVO",
+                   help="revarre um material já gravado (o .jsonl/.json de uma "
+                        "rodada --fundir), sem tocar no banco")
+    p.add_argument("--razoes", default=None, metavar="W[,W...]",
+                   help="pesos da perna vetorial a varrer, com a lexical em 1,0; "
+                        f"padrão: {','.join(f'{r:g}' for r in fusao.RAZOES)}")
+    p.add_argument("--k-rrf", default=None, metavar="K[,K...]",
+                   help="valores de k do RRF a varrer; padrão: "
+                        f"{','.join(str(k) for k in fusao.KS_RRF)}")
     p.add_argument("--contra", default=None, metavar="ARQUIVOS",
                    help="com --so-vetorial: pareia com execuções gravadas (os "
                         ".csv/.json, separados por vírgula) e aplica McNemar sem "
@@ -1069,9 +1325,13 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--modelo", default=None,
                    help=f"com --so-vetorial; padrão: {config.MODELO_EMBEDDING}")
     p.add_argument("--dispositivo", default=None, choices=["auto", "cuda", "cpu"])
-    p.add_argument("--ef-search", type=int, default=busca_vetorial.EF_SEARCH,
-                   help=f"com --so-vetorial; padrão: {busca_vetorial.EF_SEARCH}, "
-                        "nunca abaixo do k de leitura")
+    p.add_argument("--ef-search", default=str(busca_vetorial.EF_SEARCH),
+                   metavar="N[,N...|exata]",
+                   help=f"padrão: {busca_vetorial.EF_SEARCH}, nunca abaixo do k de "
+                        "leitura. Com --fundir aceita uma lista separada por "
+                        "vírgula — cada valor é uma perna vetorial da varredura — "
+                        "e `exata` acrescenta a busca sem índice, que é o teto do "
+                        "modelo")
     p.add_argument("--ano-inicial", type=int, default=None)
     p.add_argument("--amostra", type=int, default=None,
                    help="quantas teses medir; o padrão é o recorte inteiro")

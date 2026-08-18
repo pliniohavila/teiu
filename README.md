@@ -61,6 +61,8 @@ Os demais comandos:
 | `./teiu embeddar` | embedda o corpus e grava os vetores; retomável, e o `Ctrl-C` termina o lote corrente |
 | `./teiu indexar` | cria o índice HNSW sobre os vetores, com a memória de manutenção elevada na sessão |
 | `./teiu avaliar --so-vetorial [--contra ARQ]` | o mesmo relatório para a perna vetorial, pareado com execuções já gravadas |
+| `./teiu avaliar --fundir [--ef-search 300,1000,exata]` | a fusão RRF das duas pernas: recupera tudo numa passada, grava o material da varredura e varre pesos e `k` sobre as listas recuperadas ([D-034](docs/DECISOES.md)) |
+| `./teiu avaliar --varrer ARQ` | revarre um material gravado com outra grade de pesos, sem tocar no banco |
 
 A atualização automática está **suspensa por decisão** ([D-026](docs/DECISOES.md)): o corpus está congelado
 na publicação do TCU de 14/08/2026 e `./teiu atualizar` roda sob demanda. Para retomar o ciclo diário, sem
@@ -106,6 +108,8 @@ src/teiu/
   avaliacao.py    carga do gabarito da Fase 2 (Jurisprudência Selecionada)
   gold.py         localização do trecho de ouro de cada tese
   busca_lexical.py  seleção de termos por raridade e a busca full-text
+  busca_vetorial.py a perna vetorial: os k vizinhos mais próximos no pgvector
+  fusao.py        a fusão RRF e o material da varredura de pesos — funções puras
   embedding.py    o serviço de embedding: prefixo de tarefa, GPU e fp16
   avaliar.py      a avaliação contra o gabarito — a régua da Fase 2
   metricas.py     recall, MRR, percentis — funções puras

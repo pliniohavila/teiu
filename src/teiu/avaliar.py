@@ -253,6 +253,23 @@ class Medida:
         return self.posicoes_trecho[0] if self.posicoes_trecho else None
 
 
+def secoes_de_ouro(trecho: busca_lexical.Trecho, caso: Caso) -> set[str]:
+    """As seções de ouro desta tese em que **este** chunk encosta.
+
+    Vazio quer dizer "não é acerto". Existe como função, e não como um bloco
+    dentro de `acertos`, porque a etapa 7 precisa da mesma pergunta feita chunk a
+    chunk — o material da varredura marca quais itens da união são de ouro, e não
+    em que posição eles caíram. Duas definições de "toca o ouro" divergindo em
+    silêncio seria o pior jeito de a fusão parecer melhor do que é.
+    """
+    return {
+        faixa.secao for faixa in caso.faixas
+        if trecho.secao_id == faixa.secao_id
+        and trecho.char_inicio < faixa.char_fim
+        and trecho.char_fim > faixa.char_inicio
+    }
+
+
 def acertos(
     trechos: Sequence[busca_lexical.Trecho], caso: Caso
 ) -> tuple[tuple[int, ...], dict[str, int]]:
@@ -269,12 +286,7 @@ def acertos(
     posicoes: list[int] = []
     por_secao: dict[str, int] = {}
     for ordem, trecho in enumerate(trechos, start=1):
-        tocadas = {
-            faixa.secao for faixa in caso.faixas
-            if trecho.secao_id == faixa.secao_id
-            and trecho.char_inicio < faixa.char_fim
-            and trecho.char_fim > faixa.char_inicio
-        }
+        tocadas = secoes_de_ouro(trecho, caso)
         if not tocadas:
             continue
         posicoes.append(ordem)
@@ -334,16 +346,26 @@ def uma_busca(
     As duas pernas produzem a mesma `Medida`, e é isso que faz o laço, o
     aquecimento, os cortes de §11 e o pareamento de McNemar serem código único.
     O que muda entre elas cabe nesta função.
+
+    A função devolve o par `(Medida, Busca)`. A `Busca` é o que a etapa 7 precisa
+    e a `Medida` não guarda: a **lista** que a perna trouxe, e não só onde o ouro
+    caiu nela. Ela é consumida na hora pelo coletor de `fusao` e descartada — os
+    300 `Trecho` de 2.423 consultas de cada perna não cabem vivos ao mesmo tempo.
     """
     if getattr(configuracao, "perna", "lexical") == "vetorial":
         if embeddador is None:
             raise ValueError("a perna vetorial precisa de um embeddador")
 
-        def medir(caso: Caso) -> Medida:
+        def medir(caso: Caso):
             busca = busca_vetorial.buscar(
                 conn, caso.enunciado, embeddador=embeddador, versao=versao,
                 modelo=configuracao.modelo, k=profundidade,
                 ef_search=configuracao.ef_search,
+                # `indice=""` é "esta rodada é a busca exata". Na etapa 6 isso
+                # era estado do banco — a rodada aconteceu antes de o índice
+                # existir. Na etapa 7 é uma escolha da varredura, e por isso
+                # precisa ser dita à busca, não só carimbada no relatório.
+                exata=configuracao.exata,
             )
             lista = busca.acordaos
             posicoes, por_secao = acertos(busca.trechos, caso)
@@ -361,13 +383,13 @@ def uma_busca(
                 candidatos=len(busca.trechos),
                 trechos=len(busca.trechos),
                 acordaos=len(lista),
-            )
+            ), busca
         return medir
 
     if total_chunks is None:
         total_chunks = busca_lexical.total_chunks_da_df(conn, versao)
 
-    def medir(caso: Caso) -> Medida:
+    def medir(caso: Caso):
         busca = busca_lexical.buscar(
             conn, caso.enunciado, versao=versao, teto=configuracao.teto,
             k=profundidade, limiar=configuracao.limiar,
@@ -387,7 +409,7 @@ def uma_busca(
             termos=len(busca.selecao.escolhidos),
             tentativas=busca.tentativas,
             so_comuns=busca.selecao.so_comuns,
-        )
+        ), busca
     return medir
 
 
@@ -439,7 +461,7 @@ def aquecer(
     medir = uma_busca(conn, configuracao, versao, profundidade, embeddador)
     resultado = Aquecimento(quantas=quantas)
     for caso in casos_[:quantas]:
-        resultado.latencias.append(medir(caso).segundos)
+        resultado.latencias.append(medir(caso)[0].segundos)
     return resultado
 
 
@@ -453,14 +475,26 @@ def rodar(
     silencioso: bool = False,
     rotulo: str = "",
     embeddador=None,
+    coletor=None,
+    nome_no_material: str = "",
 ) -> Rodada:
-    """Uma perna sobre cada consulta, uma configuração, uma passada."""
+    """Uma perna sobre cada consulta, uma configuração, uma passada.
+
+    `coletor` é o da etapa 7: um `fusao.Coletor` que recebe a lista recuperada de
+    cada consulta e a converte, no ato, para o índice local do material da
+    varredura. Sem ele o laço é o da etapa 4, palavra por palavra — a passada de
+    banco é a mesma, e o que a fusão custa a mais é a conversão, não a busca.
+    """
     rodada = Rodada(config=configuracao)
     medir = uma_busca(conn, configuracao, versao, profundidade, embeddador)
+    nome = nome_no_material or rotulo
     inicio = time.monotonic()
 
     for ordem, caso in enumerate(casos_, start=1):
-        rodada.medidas.append(medir(caso))
+        medida, busca = medir(caso)
+        rodada.medidas.append(medida)
+        if coletor is not None:
+            coletor.registrar(nome, caso, busca.trechos, medida)
         if not silencioso and ordem % 100 == 0:
             decorrido = time.monotonic() - inicio
             falta = decorrido / ordem * (len(casos_) - ordem)
@@ -662,6 +696,9 @@ def _spec_da_config(rodada: Rodada, indice: int) -> dict:
     """
     comum = {"cfg": chr(65 + indice), "perna": rodada.perna,
              "segundos": round(rodada.segundos, 3), "consultas": len(rodada.medidas)}
+    if rodada.perna == "fusão":
+        return {**comum, "pernas": list(rodada.config.pernas),
+                "pesos": list(rodada.config.pesos), "k_rrf": rodada.config.k}
     if rodada.perna == "vetorial":
         return {**comum, "modelo": rodada.config.modelo,
                 "ef_search": rodada.config.ef_search,
@@ -671,6 +708,13 @@ def _spec_da_config(rodada: Rodada, indice: int) -> dict:
 
 
 def _config_do_spec(spec: dict):
+    if spec.get("perna") == "fusão":
+        from . import fusao
+
+        return fusao.Configuracao(
+            pernas=tuple(spec["pernas"]), pesos=tuple(spec["pesos"]),
+            k=spec["k_rrf"],
+        )
     if spec.get("perna", "lexical") == "vetorial":
         return busca_vetorial.Configuracao(
             modelo=spec["modelo"], ef_search=spec["ef_search"],
@@ -836,6 +880,7 @@ def relatorio(
     aquecimento: Aquecimento | int = 0,
     reemitido_de: object = None,
     titulo: str = "",
+    extra: str = "",
 ) -> str:
     dados = cabecalho(conn, versao, ano_inicial)
     df = dados["df"]
@@ -850,7 +895,9 @@ def relatorio(
 
     linhas = [
         "=" * 104,
-        (titulo or ("FASE 2 · ETAPA 6 — A PERNA VETORIAL, SOZINHA, CONTRA A RÉGUA"
+        (titulo or ("FASE 2 · ETAPA 7 — A FUSÃO RRF CONTRA A MELHOR PERNA SOZINHA"
+                    if any(r.perna == "fusão" for r in rodadas) else
+                    "FASE 2 · ETAPA 6 — A PERNA VETORIAL, SOZINHA, CONTRA A RÉGUA"
                     if vetoriais else
                     "FASE 2 · ETAPA 4 — A RÉGUA: RECALL DA PERNA LEXICAL SOBRE O "
                     "RECORTE INTEIRO"))
@@ -892,7 +939,11 @@ def relatorio(
             + ("" if vetor["completo"] else "  !! COBERTURA INCOMPLETA"),
             f"  índice .............. {indice}",
             "  ef_search ........... "
-            + ", ".join(str(r.config.ef_search) for r in vetoriais)
+            # "exata" e não o número: a perna sem índice tem um `ef_search`
+            # gravado, ele só não é usado por ninguém. Imprimir 300 ali seria
+            # carimbar um parâmetro que aquela rodada não obedeceu.
+            + ", ".join("exata" if r.config.exata else str(r.config.ef_search)
+                        for r in vetoriais)
             + f"  (efetivo; o piso é o próprio k de leitura, {profundidade})",
             "  recorte de P-3 ...... corpus menos "
             + ", ".join(vetor["fora"])
@@ -904,8 +955,17 @@ def relatorio(
             "  precisão ............ —  (fp16/fp32: etapa 5)",
             "  recorte de P-3 ...... —  (a perna lexical cobre todas as seções)",
         ]
+    fundidas = [r for r in rodadas if r.perna == "fusão"]
+    if fundidas:
+        cfg = fundidas[0].config
+        pesos = ", ".join(f"{nome} {peso:g}"
+                          for nome, peso in zip(cfg.pernas, cfg.pesos))
+        linhas.append(f"  fusão ............... RRF k = {cfg.k}, pesos {pesos}")
+    else:
+        linhas.append(
+            "  fusão ............... —  pesos —, k —, ef_search —  (etapa 7)"
+        )
     linhas += [
-        "  fusão ............... —  pesos —, k —, ef_search —  (etapa 7)",
         f"  recall medido em .... k = {k} acórdãos distintos, "
         f"profundidade de {profundidade} trechos por consulta",
     ]
@@ -1107,6 +1167,9 @@ def relatorio(
             "  já a traz, em 'perdeu' e 'ganhou'.",
             "",
         ]
+
+    if extra:
+        linhas += [extra, ""]
 
     linhas += [
         "O que este número é, e o que ele não é",
