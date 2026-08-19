@@ -5,7 +5,7 @@
 > Histórico de levas anteriores a "Onde parou": `git log`, [DECISOES.md](DECISOES.md).
 
 **Última atualização:** 2026-08-19 20:35
-**Commit:** (esta leva) — Fase 2 etapa 10: a API, a paginação de P-10 e o número da entrega
+**Commit:** 608331c — Fase 2 etapa 10: a API, a paginação de P-10 e o número da entrega
 
 ## Onde parou
 
