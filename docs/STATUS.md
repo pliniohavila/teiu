@@ -598,11 +598,30 @@ plano de desenvolvimento ganhou caixas de progresso por fase.
   ponto `w 1 · k 200` — que domina o padrão em **todas** as métricas — nunca foi isolado. A etapa 8 mudou
   o padrão em vez da regra, porque mexer no critério de seleção pede medição própria. Fica aberto: uma
   regra que também procurasse pontos que dominam o padrão acharia isto sozinha.
-- **Sobrou ~11 GB de experimento perdedor no banco** — 768 dimensões (2.335 MB de tabela mais 2.329 de
-  índice), sem prefixo (1.038 mais 1.253) e o chunking de 1.200 (2.038.602 chunks mais tabela e índice).
-  Não atrapalha nada além de page cache, e é justamente page cache que a fase mede. Descartar é
-  `DELETE ... WHERE` mais `DROP INDEX` mais `./teiu chunkar --refazer`; os materiais em `relatorios/`
-  guardam o que foi medido.
+- **Sobraram ~15 GB de experimento perdedor no banco, e eles têm de sair — decidido, falta executar.**
+  O banco está em **28 GB** e a configuração adotada usa menos de metade disso. Não atrapalha correção
+  nenhuma, mas atrapalha a única coisa que a fase ainda mede mal: **page cache**. A máquina tem 7,6 GB de
+  RAM, a pendência da latência da perna lexical continua sem causa isolada, e toda medição de latência da
+  etapa 9 em diante roda contra um banco inflado por experimentos que já responderam a pergunta deles.
+
+  O que sai, o que fica, e o comando de cada um:
+
+  | descartar | ocupa | comando |
+  |---|---:|---|
+  | 768 dimensões (braço A) | 2.335 MB de tabela + **2.329 MB** de índice | `DROP INDEX chunk_emb_768_hnsw_e5b_c2a1800s1;` e `TRUNCATE chunk_embeddings_768;` |
+  | sem prefixo (braço C) | ~1.038 MB + **1.253 MB** | `DROP INDEX chunk_emb_384_hnsw_e5s_c2a1800s1_sp;` e `DELETE FROM chunk_embeddings_384 WHERE com_prefixo = false;` |
+  | chunking de 1.200 (braço B) | 2.009.851 vetores + **2.233 MB** de índice, mais **62,5% dos 6.890 MB** de `acordao_chunks` | `DROP INDEX chunk_emb_384_hnsw_e5s_c2a1200m1800s1;` e `./teiu chunkar --refazer --alvo 1200 --maximo 1800` (a FK composta da migração 006 apaga os vetores em cascata) |
+
+  **Fica** a configuração adotada: `c2-a1800-s1` com `intfloat/multilingual-e5-small`, `com_prefixo = true`
+  e o índice `chunk_emb_384_hnsw_e5s_c2a1800s1` (1.331 MB).
+
+  **Antes de apagar**, conferir que os materiais de fusão dos três braços estão salvos — é o que permite
+  reemitir qualquer número da etapa 8 sem remedir (`fase2-fusao-20260818-1851`, `20260818-2056` e
+  `20260819-1634`, mais o `20260817-2244` da etapa 7). Eles não estão versionados; ver a pendência do
+  `.gitignore` acima. **Depois de apagar**, rodar `./teiu verificar` e `VACUUM FULL`/`ANALYZE` — sem o
+  `VACUUM` o espaço volta para o Postgres e não para o disco.
+
+  Só então a etapa 9 mede latência num banco que representa o sistema que vai ser servido.
 - **O conjunto de avaliação é feito de enunciados, e enunciado não é consulta de gente.** Ele é texto
   editorial denso, com muito termo raro; a consulta digitada tem poucos, e cai em caminhos da seleção que
   as 120 teses da sondagem nunca exercitaram — foi assim que um caminho de 15,4 s passou pela grade
