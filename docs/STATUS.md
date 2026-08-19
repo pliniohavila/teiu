@@ -5,7 +5,7 @@
 > Histórico de levas anteriores a "Onde parou": `git log`, [DECISOES.md](DECISOES.md).
 
 **Última atualização:** 2026-08-19 16:45
-**Commit:** a commitar — Fase 2 etapa 8
+**Commit:** 7dda701 — Fase 2 etapa 8: os três braços perdem ou empatam, e o `k` do RRF é 200
 
 ## Onde parou
 
