@@ -205,3 +205,18 @@ def test_a_configuracao_cabe_numa_rodada_ao_lado_da_lexical():
     lexical = avaliar.Rodada(config=Lexical(teto=None, limiar=0.01, termos=10))
     assert vetorial.perna == "vetorial" and lexical.perna == "lexical"
     assert vetorial.descricao and lexical.descricao
+
+
+def test_o_ef_search_padrao_e_o_que_a_medicao_escolheu():
+    """Regressão de um defeito que ficou três etapas escondido.
+
+    A etapa 7 mediu que `ef_search` 1000 devolve 4,1 dos 5,7 pontos de recall@20
+    que o índice custa, por 11 ms — e a constante continuou em 100 porque toda
+    rodada de avaliação passava o valor na linha de comando. O caminho servido
+    da etapa 10 não passa: ele usa o padrão. Um padrão que discorda da
+    configuração adotada não dá erro, dá recall pior.
+    """
+    assert busca_vetorial.EF_SEARCH == 1000
+    assert busca_vetorial.ef_efetivo(busca_vetorial.EF_SEARCH, 200) == 1000, (
+        "o piso do k não pode empurrar o ef_search para além do adotado"
+    )

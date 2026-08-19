@@ -1,0 +1,14 @@
+# Fase 2, etapa 10 — a API de §10. Separado de requirements.txt pelo mesmo
+# motivo de requirements-ml.txt: quem só ingere, chunka ou avalia não precisa de
+# servidor web, e a promessa da Fase 0 é que o caminho de dados roda com duas
+# dependências. Instalar isto num contêiner de ingestão seria carregar 20 MB de
+# framework para nada.
+#
+#   .venv/bin/pip install -r requirements-api.txt
+#
+# A perna vetorial da API é opcional por construção (`busca.hibrida` responde
+# sem embeddador, e `/saude` declara que respondeu com uma perna só). Quem quer
+# a fusão de verdade instala também requirements-ml.txt.
+-r requirements.txt
+fastapi>=0.115
+uvicorn>=0.30

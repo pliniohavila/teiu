@@ -33,10 +33,16 @@ python3 -m venv .venv
 ./teiu construir              # do zero ao recorte 2022+ carregado e chunkado
 ```
 
-Ingestão, busca lexical e testes cabem nesses 54 MB de dependência. A **perna vetorial** é a exceção, e é
-opt-in: `pip install -r requirements-ml.txt` traz PyTorch e `sentence-transformers` — ~3,5 GB na compilação
-com CUDA, ~800 MB na de CPU. **Leia o comentário no topo do arquivo antes de instalar**: é ali que se
-escolhe entre as duas, e escolher errado instala limpo e não enxerga a placa ([D-032](docs/DECISOES.md)).
+Ingestão, busca lexical e testes cabem nesses 54 MB de dependência. Os outros dois grupos são opt-in, cada
+um num arquivo:
+
+* **a perna vetorial** — `pip install -r requirements-ml.txt` traz PyTorch e `sentence-transformers`, ~3,5 GB
+  na compilação com CUDA e ~800 MB na de CPU. **Leia o comentário no topo do arquivo antes de instalar**: é
+  ali que se escolhe entre as duas, e escolher errado instala limpo e não enxerga a placa
+  ([D-032](docs/DECISOES.md));
+* **a API** — `pip install -r requirements-api.txt` traz FastAPI e uvicorn, ~20 MB. Ela sobe sem o grupo
+  acima: responde com a perna lexical sozinha e declara isso em `/saude` e em todo resultado
+  ([D-037](docs/DECISOES.md)).
 
 `construir` é retomável: baixa o que falta, pula arquivo já concluído e chunka só o que entrou.
 
@@ -55,7 +61,8 @@ Os demais comandos:
 | `./teiu avaliacao gold` | só a localização do trecho de ouro de cada tese ([D-029](docs/DECISOES.md)) |
 | `./teiu avaliacao teto` | mede como limitar os candidatos da perna lexical ([D-030](docs/DECISOES.md)) |
 | `./teiu lexemas [--recalcular]` | frequência de documento por lexema, que alimenta a seleção de termos |
-| `./teiu buscar "texto" [--vetorial] [--de --ate --colegiado --relator --processo --tipo-processo --tribunal --secao]` | busca pela linha de comando, uma perna de cada vez — os filtros de JUR03/JUR04 entram **dentro** da perna ([D-036](docs/DECISOES.md)); ainda sem fusão |
+| `./teiu buscar "texto" [--de --ate --colegiado --relator --processo --tipo-processo --tribunal --secao] [--pagina N]` | a busca híbrida pela linha de comando — a **mesma** que a API serve, com a posição de cada perna ao lado do escore de RRF. Os filtros de JUR03/JUR04 entram **dentro** de cada perna ([D-036](docs/DECISOES.md)) |
+| `./teiu buscar "texto" --vetorial \| --so-lexical \| --sem-vetorial` | uma perna de cada vez, para depurar; `--so-lexical` é a régua de [D-031](docs/DECISOES.md) e não carrega o modelo |
 | `./teiu buscar --colegiado Plenário --de 2026-07-01 [--apos DATA,uuid]` | sem consulta: lista os acórdãos do recorte por data, com paginação por keyset |
 | `./teiu explicar` | `EXPLAIN ANALYZE` das combinações de filtro — qual amarração o planner prefere, o que o `iterative_scan` compra, e se vale desnormalizar ([D-036](docs/DECISOES.md)) |
 | `./teiu avaliar --so-lexical` | recall e MRR contra as 2.423 teses do gabarito, com relatório carimbado — a régua da Fase 2 ([D-031](docs/DECISOES.md)) |
@@ -64,7 +71,9 @@ Os demais comandos:
 | `./teiu indexar` | cria o índice HNSW sobre os vetores, com a memória de manutenção elevada na sessão |
 | `./teiu avaliar --so-vetorial [--contra ARQ]` | o mesmo relatório para a perna vetorial, pareado com execuções já gravadas |
 | `./teiu avaliar --fundir [--ef-search 300,1000,exata]` | a fusão RRF das duas pernas: recupera tudo numa passada, grava o material da varredura e varre pesos e `k` sobre as listas recuperadas ([D-034](docs/DECISOES.md)) |
-| `./teiu avaliar --varrer ARQ` | revarre um material gravado com outra grade de pesos, sem tocar no banco |
+| `./teiu avaliar --varrer ARQ [--ler 200]` | revarre um material gravado com outra grade de pesos, sem tocar no banco; `--ler` funde só os N primeiros trechos de cada perna, que é como se mede o que a API entrega |
+| `./teiu servir [--porta 8000] [--sem-vetorial]` | sobe a API de §10: `/busca`, `/acordaos/{id}`, `/acordaos/{id}/secoes/{secao}` e `/saude` ([D-037](docs/DECISOES.md)) — precisa do `requirements-api.txt` |
+| `./teiu servir --aferir [--url http://…]` | não sobe nada: mede a latência do caminho servido em cinco cenários, em processo ou por HTTP, e escreve o relatório |
 
 A atualização automática está **suspensa por decisão** ([D-026](docs/DECISOES.md)): o corpus está congelado
 na publicação do TCU de 14/08/2026 e `./teiu atualizar` roda sob demanda. Para retomar o ciclo diário, sem
@@ -75,6 +84,39 @@ daemon nem orquestrador:
 ```
 
 Os CSVs baixados ficam em `dados/` e os relatórios em `relatorios/`; ambos fora do versionamento.
+
+## A API
+
+```bash
+.venv/bin/pip install -r requirements-api.txt
+./teiu servir                                   # http://127.0.0.1:8000
+```
+
+Quatro rotas, documentadas em `/docs` pelo OpenAPI que o FastAPI gera:
+
+| Rota | O que devolve |
+|---|---|
+| `GET /busca?q=…` | a busca híbrida: as duas pernas, fundidas por RRF, com os sete filtros e a paginação |
+| `GET /busca?colegiado=…&de=…` | **sem `q`**: a listagem de acórdãos por data, com paginação por keyset (`apos`) |
+| `GET /acordaos/{id}` | metadados do acórdão e a lista de seções, com quantos chunks cada uma tem |
+| `GET /acordaos/{id}/secoes/{secao}` | o inteiro teor da seção e as fronteiras de todos os chunks dela |
+| `GET /saude` | banco, modelo carregado, versão de chunking ativa, cobertura de embeddings e os problemas |
+
+Filtros de `/busca`, todos combináveis entre si e com a consulta: `de`, `ate`, `colegiado`, `relator`,
+`processo`, `tipo_processo`, `tribunal`, `secao`. Paginação: `pagina`, `tamanho` e `recuperados`.
+
+Três coisas que a resposta declara e que não são detalhe:
+
+* **a âncora completa de JUR07 em todo item**, em campos e não em texto pronto — número, ano, colegiado,
+  relator, data da sessão, processo, link permanente, seção e os offsets exatos do trecho dentro dela;
+* **a posição de cada perna**, em `escore.lexico` e `escore.vetorial`. É o que responde "por que este
+  resultado apareceu", e `null` numa delas quer dizer que aquela perna não trouxe este chunk;
+* **o limite da paginação**, em `recuperados`, `teto` e `no_teto`. A busca híbrida pagina **dentro** do
+  conjunto que as pernas trouxeram, e não sobre o corpus — com RRF o escore não é uma ordem estável sobre
+  o corpus inteiro ([D-037](docs/DECISOES.md)).
+
+Sem o `requirements-ml.txt` a API sobe assim mesmo: responde com a perna lexical sozinha, põe um `aviso` na
+resposta e lista o problema em `/saude`. É pior ranking, não indisponibilidade.
 
 ## Testes
 
@@ -112,6 +154,11 @@ src/teiu/
   busca_lexical.py  seleção de termos por raridade e a busca full-text
   busca_vetorial.py a perna vetorial: os k vizinhos mais próximos no pgvector
   fusao.py        a fusão RRF e o material da varredura de pesos — funções puras
+  filtros.py      os sete filtros de JUR03/JUR04, num lugar só, e a listagem sem consulta
+  busca.py        a busca híbrida servível: as duas pernas, a fusão e a página de P-10
+  api.py          os quatro endpoints de §10 sobre FastAPI
+  latencia.py     a latência do caminho servido, em processo e por HTTP
+  explicacao.py   a matriz de EXPLAIN ANALYZE dos filtros
   embedding.py    o serviço de embedding: prefixo de tarefa, GPU e fp16
   avaliar.py      a avaliação contra o gabarito — a régua da Fase 2
   metricas.py     recall, MRR, percentis — funções puras

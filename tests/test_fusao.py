@@ -17,6 +17,8 @@ porque são eles que sustentam o número que a fusão vai reportar:
 
 from __future__ import annotations
 
+import pytest
+
 from teiu import avaliar, fusao
 from teiu.avaliar import Caso, Faixa, Medida
 from teiu.busca_lexical import Trecho
@@ -472,3 +474,50 @@ def test_k_maior_achata_o_peso_da_posicao_e_e_isso_que_200_compra():
     # k = 200 o primeiro ganha, com k = 60 não.
     listas = [["nas_duas", "so_lexical"], ["so_vetorial", "nas_duas"]]
     assert fusao.fundir(listas, k=fusao.K_RRF)[0] == "nas_duas"
+
+
+# --------------------------------------------- ler mais raso (etapa 10, P-10)
+
+def _material_de(listas_por_perna, quantos=3):
+    """Um material sintético com uma consulta por índice de lista."""
+    material = fusao.Material(
+        pernas=[{"nome": nome, "perna": "lexical"} for nome in listas_por_perna],
+        meta={"profundidade": quantos},
+    )
+    material.consultas.append(fusao.Consulta(
+        tese_id="t1", acordao_id="a1",
+        acordaos=list(range(10)), ouro={}, ouro_acordao=0,
+        listas=dict(listas_por_perna),
+    ))
+    return material
+
+
+def test_truncar_corta_as_listas_e_nao_mexe_no_original():
+    """A etapa 10 mede o que a API entrega, e a API lê 200 onde a avaliação lê
+    300. Truncar é a mesma leitura mais rasa, não outra recuperação."""
+    material = _material_de({"lex": [0, 1, 2, 3, 4], "vet": [4, 3, 2]}, quantos=5)
+    raso = fusao.truncar(material, 2)
+    assert raso.consultas[0].listas == {"lex": [0, 1], "vet": [4, 3]}
+    assert material.consultas[0].listas["lex"] == [0, 1, 2, 3, 4]
+    assert raso.meta["profundidade"] == 2
+    assert raso.meta["profundidade_recuperada"] == 5
+
+
+def test_nao_da_para_ler_mais_fundo_do_que_se_recuperou():
+    """O sentido contrário não existe: a lista que não foi recuperada não pode
+    ser inventada, e um erro aqui é melhor que um relatório com uma
+    profundidade que nunca foi lida."""
+    material = _material_de({"lex": [0, 1]}, quantos=2)
+    with pytest.raises(ValueError, match="não dá para ler"):
+        fusao.truncar(material, 300)
+
+
+def test_truncar_no_tamanho_recuperado_nao_muda_nada():
+    """A borda: ler 300 de um material de 300 tem de ser a identidade, senão a
+    comparação entre a linha da avaliação e a da API mediria o corte."""
+    material = _material_de({"lex": [0, 1, 2]}, quantos=3)
+    igual = fusao.truncar(material, 3)
+    assert igual.consultas[0].listas == material.consultas[0].listas
+    config = fusao.Configuracao(pernas=("lex",), pesos=(1.0,))
+    assert (fusao.medir(igual.consultas[0], config).posicao_acordao
+            == fusao.medir(material.consultas[0], config).posicao_acordao)

@@ -32,6 +32,24 @@ A fase termina quando estas seis afirmações forem verificáveis por comando:
 O que a fase **não** faz: interface web (Fase 3), nenhuma chamada de LLM (Fases 4 e 5), nenhuma exportação
 (Fase 6). E não promete que as duas pernas da busca cubram exatamente o mesmo material — ver P-3.
 
+> **As seis afirmações são verificáveis desde 19/08/2026, e a fase está fechada** — ver a etapa 10 em
+> [§18](#18-resultados-por-etapa) e [D-037](DECISOES.md#d-037).
+>
+> | | como se verifica hoje |
+> |---|---|
+> | 1 | `./teiu buscar "texto"` e `GET /busca?q=texto` — os dez campos da âncora em `test_api`, e a mesma `fusao.fundir` nos dois caminhos |
+> | 2 | os sete filtros de §9, combináveis, em `test_filtros` e `test_busca`; o intervalo é `de`/`ate`, inclusivo e independente |
+> | 3 | `./teiu avaliar --fundir` com o cabeçalho obrigatório de §11 e os três cortes — a última rodada é `relatorios/fase2-avaliacao-20260819-1936.txt` |
+> | 4 | embedding 1 h 21 min (etapa 6), índice 1.331 MB (etapa 6), latência por perna no relatório de avaliação **e da requisição inteira** em `./teiu servir --aferir` (etapa 10) |
+> | 5 | [D-035](DECISOES.md#d-035): o prefixo se paga (sem ele, z = −5,2) e o alvo de 1.800 fica (o de 1.200 empata cobrando 1,67× de tudo) |
+> | 6 | a invariante "trecho servido é fatia literal" em `./teiu verificar`, rodando três buscas de verdade pelo caminho da API |
+>
+> **A afirmação nº 4 é a que a etapa 10 mudou de significado.** Ela pedia p50/p95 "de cada perna e da
+> fusão", e até a etapa 9 a latência da fusão era a **soma** das pernas medidas isoladamente — a conta certa
+> para comparar configurações e a errada para prometer tempo de resposta. A etapa 10 mediu a requisição, e a
+> diferença não é pequena: a perna vetorial custa 40 ms sozinha e 490 ms dentro da requisição. O critério
+> está cumprido pelas duas leituras, e as duas estão no relatório.
+
 ---
 
 ## 2. Medições novas, feitas para escrever este plano
@@ -893,6 +911,32 @@ resultado apareceu", e é o que torna a fusão auditável quando alguém discord
 mais chato desta fase — a API respondendo com meia perna vetorial porque a rodada de embedding caiu no
 meio, sem que nada apite.
 
+> **O que a etapa 10 implementou, e as três coisas que ela acrescentou a esta seção.**
+> Ver [D-037](DECISOES.md#d-037) e [§18](#18-resultados-por-etapa).
+>
+> **1. A busca híbrida servível não existia, e ela não é a da avaliação.** As duas pernas existiam desde a
+> etapa 6, os filtros desde a 9 e a fusão desde a 7 — mas a fusão da avaliação funde listas de *índices
+> locais* e joga fora o resto, porque tudo que ela pergunta é onde o ouro caiu. Quem serve precisa do
+> inverso: o `chunk_id` de verdade, o offset, o texto e a âncora. Daí `src/teiu/busca.py`, que chama a
+> **mesma** `fusao.fundir` e monta a página em cima do resultado — se a fusão servida fosse código próprio,
+> o número da avaliação deixaria de ser o número da entrega no dia em que uma das duas mudasse.
+>
+> **2. A página se hidrata sozinha, e é isso que faz P-10 se pagar.** As pernas rodam com
+> `com_texto=False`: trazer o texto de 400 chunks para devolver 20 é transferir vinte vezes o que se usa. O
+> texto, a sequência e os metadados do acórdão vêm numa consulta só, sobre os `chunk_id` **da página**. É o
+> que torna a página 10 tão barata quanto a 1 — a diferença entre elas é uma fatia de lista que já está na
+> memória —, e §18 mede isso em vez de prometer.
+>
+> **3. A perna vetorial ausente é um estado, não um erro.** Sem torch, sem placa ou com o corpus a meio
+> embeddar, a API sobe, responde com a perna lexical sozinha, põe um `aviso` na resposta e lista o problema
+> em `/saude`. Uma API que devolve 500 porque a GPU está ocupada transforma um problema de ranking num
+> problema de disponibilidade. E `requirements-api.txt` é separado de `requirements-ml.txt` justamente
+> porque essa combinação — API sem modelo — é uma instalação legítima.
+>
+> **Um campo a mais do que este §10 escreve, e ele não é enfeite:** a resposta declara `recuperados`,
+> `teto` e `no_teto`. "Recuperei 200" é ambíguo entre "achei exatamente 200" e "parei em 200", e desfazer
+> essa ambiguidade é metade do que P-10 pede ao exigir que o limite seja *visível*.
+
 ---
 
 ## 11. Avaliação automática — o item que fecha a fase
@@ -941,13 +985,15 @@ provar.
 | `./teiu buscar "texto" --vetorial [--ef-search N]` | a perna vetorial pela linha de comando (etapa 6) |
 | `./teiu avaliar --so-vetorial [--contra ARQUIVO] [--ef-search N]` | a etapa 6: a perna vetorial sobre o recorte inteiro. `--contra` pareia com a execução gravada da etapa 4 e aplica McNemar sem remedir os 76 minutos dela |
 | `./teiu buscar "texto" [--de --ate --colegiado --relator --processo --tipo-processo --tribunal --secao] [--estrategia semi\|exists\|junta] [--iterative-scan ...]` | ✅ *etapa 9*: os sete filtros de §9, dentro da perna (P-7). `--estrategia` e `--iterative-scan` existem porque foram medidos, e os padrões são os que a medição escolheu |
+| `./teiu buscar "texto" [--pagina N] [--recuperados 200] [--vetorial\|--so-lexical\|--sem-vetorial]` | ✅ *etapa 10*: **o padrão passa a ser a fusão**, a mesma que `GET /busca` serve, com a posição de cada perna ao lado do escore de RRF em cada linha. É o critério de pronto nº 1 da fase, que exige que o comando e o endpoint devolvam a mesma coisa — e até a etapa 9 não devolviam, porque a CLI rodava uma perna por vez. As pernas sozinhas continuam acessíveis, porque é com elas que se depura uma delas |
 | `./teiu buscar --colegiado Plenário --de 2026-07-01 [--apos AAAA-MM-DD,uuid]` | ✅ *etapa 9*: sem consulta, é a listagem por data de §9, com keyset de verdade — o único caminho da fase em que ele é honesto |
 | `./teiu explicar [--consulta ...] [--sem-vetorial] [--repeticoes 3]` | ✅ *etapa 9*: a matriz de `EXPLAIN ANALYZE` de P-7 em quatro blocos, com relatório e medidas cruas em JSONL. Roda em 1,3 min |
 | `./teiu avaliar --fundir [--ef-search 300,1000,exata] [--razoes ...] [--k-rrf ...]` | a etapa 7: recupera as duas pernas numa passada, grava o **material** da varredura e varre pesos e `k` do RRF sobre as listas recuperadas. Cada valor de `--ef-search` é uma perna vetorial; `exata` acrescenta a busca sem índice, que é o teto do modelo |
-| `./teiu avaliar --varrer ARQUIVO` | revarre um material gravado — outra grade de pesos, outro `k` — sem tocar no banco e sem carregar o modelo |
+| `./teiu avaliar --varrer ARQUIVO [--ler N]` | revarre um material gravado — outra grade de pesos, outro `k` — sem tocar no banco e sem carregar o modelo. ✅ *etapa 10*: `--ler` funde só os N primeiros trechos de cada perna. É como se mede o que a **API** entrega, que lê 200 e não 300 (P-10), sem uma segunda passada de banco — e é exato, porque as duas pernas ordenam antes de cortar. Ler mais fundo que o recuperado levanta erro |
 | `./teiu avaliar [--modelo M] [--pesos 1,1] [--k 60] [--so-lexical\|--so-vetorial]` | relatório de §11 |
 | `./teiu avaliar --so-lexical [--amostra N] [--configuracoes ...] [--aquecer 50]` | como a etapa 4 o implementou: `--so-lexical` é obrigatório enquanto não há perna vetorial, `--amostra` recorta o conjunto de forma determinística, `--aquecer` roda e descarta N consultas antes de medir latência |
-| `./teiu servir [--porta 8000]` | sobe a API |
+| `./teiu servir [--porta 8000] [--host 127.0.0.1] [--sem-vetorial]` | ✅ *etapa 10*: sobe a API de §10. Imprime o estado de `/saude` antes de abrir a porta — quem sobe o servidor fica sabendo da cobertura incompleta ali, e não depois de a primeira busca sair pior |
+| `./teiu servir --aferir [--url URL] [--consultas 60] [--aquecer 20] [--recuperados 200]` | ✅ *etapa 10*: a latência do **caminho servido**, em cinco cenários, decomposta em conexão, perna lexical, perna vetorial, embedding e montagem. Em processo por padrão; com `--url`, por HTTP contra um servidor no ar, e aí a diferença entre os dois é o custo de FastAPI mais a serialização |
 | `./teiu chunkar` | ganha o recálculo de `lexema_df` ao fim |
 | `./teiu verificar` | ganha três invariantes novas (§13) |
 
@@ -967,7 +1013,9 @@ inevitável:
 | **`fp16` contra `fp32`** | cosseno > 0,999 e ≥95% de sobreposição no top-10 de vizinhos, sobre uma amostra fixa — é o teste que impede a meia-precisão de P-11 degradar sem ninguém ver (pula se não houver GPU) |
 | **o `dtype` dos pesos carregados** | que a linha acima está de fato comparando `fp16` com `fp32`. Acrescentado na etapa 5: um teste de igualdade não avisa quando passa a comparar duas coisas idênticas, e se `.half()` deixar de pegar o teste anterior passa com folga sem medir nada |
 | redução de lote por falta de VRAM | o lote cai pela metade até caber, erro que não é de memória sobe intacto, e no mínimo desiste em vez de girar (§5) |
-| contrato da API | forma da resposta e presença de todos os campos da âncora, com o embeddador falso |
+| contrato da API | forma da resposta e presença de todos os campos da âncora, com o embeddador falso. **A etapa 10 o desdobrou em dois arquivos**: `test_api` prova forma — que os dez campos da âncora chegam ao JSON, que `escore.vetorial` vira `null` em vez de sumir quando a perna não trouxe o chunk, que os dois modos de `/busca` se distinguem por `modo`, e que uuid torto é 400 e uuid inexistente é 404 —, e `test_busca` prova a montagem contra o banco. A serialização é testada **sem subir servidor**: um teste que precisasse de FastAPI para conferir o nome de um campo estaria medindo o framework |
+| **a página de P-10** | *etapa 10*: a página 2 não repete a 1 e **é a continuação da mesma ordem** — paginar não pode reordenar, senão a página 2 é outra busca; a página depois do fim é vazia e o `recuperados` continua declarado; o teto do conjunto aparece em `no_teto`; e a contagem de acórdãos é a do **conjunto**, não a da página. Este último é regressão de um erro real: o atalho "o conjunto cabe numa página" era verdadeiro sobre o tamanho e falso sobre a página servida, e a página 40 de um conjunto de seis respondia "zero acórdãos" para uma busca que achou seis |
+| **ler mais raso** | *etapa 10*: truncar um material corta as listas e não mexe no original; ler mais fundo do que se recuperou levanta erro em vez de inventar lista; e truncar no tamanho recuperado é a identidade — sem isso, a linha da API e a da avaliação estariam medindo o corte em vez da profundidade |
 | busca (com banco) | filtro reduz o conjunto; filtro sem consulta funciona; página 2 não repete a 1. **A etapa 9 acrescentou quatro**: que as três amarrações devolvem o **mesmo conjunto** — sem isso, comparar o tempo delas seria comparar duas buscas —, que os filtros combinam por conjunção e não por disjunção, que `--secao` não filtra a listagem de acórdãos (responderia "tem algum chunk de VOTO", que todos têm), e que o filtro depois do `LIMIT` devolve a página vazia no menor corpus em que isso aparece |
 | **a leitura do plano** | *etapa 9*: `Actual Total Time` é média por laço e tem de ser multiplicado pelos laços — esquecer isso subestima em 100× um nó dentro de um `Nested Loop`, que é onde `acordaos` cai; a subárvore de `acordaos` não é contada duas vezes; e um índice de **outra** tabela não conta como tempo dela. Este último é regressão de um erro que fazia `acordao_chunks_pkey` pontuar como `acordaos` — o veredito da desnormalização sairia invertido, e sairia com aparência de medição |
 | **a variante do vetor** | *etapa 8*: o nome do índice separa as quatro variantes e cabe nos 63 caracteres do Postgres; versão de chunking estranha morre antes de virar predicado; e o predicado do índice é **a mesma string** que a busca usa — se divergirem, perde-se 1,3 GB de índice em silêncio, e o sintoma é "a perna vetorial ficou lenta", não um erro |
@@ -978,8 +1026,13 @@ inevitável:
 
 Três invariantes novas em `./teiu verificar`:
 
-1. todo trecho devolvido pela busca é `secao.texto[char_inicio:char_fim]` — JUR07 conferido **no caminho
-   da API**, não só na tabela;
+1. ✅ *etapa 10*: todo trecho devolvido pela busca é `secao.texto[char_inicio:char_fim]` — JUR07 conferido
+   **no caminho da API**, não só na tabela. É a primeira checagem de `verificar` que não é uma consulta:
+   ela roda três buscas de verdade por `busca.hibrida` — uma sem filtro, uma com o filtro que se resolve no
+   chunk e uma com o que exige a amarração de D-036 — e compara cada `trecho` devolvido com a fatia que o
+   banco diz. Uma consulta que não devolve nada **conta como divergência**: um zero vindo de "nada foi
+   conferido" é indistinguível de "tudo passou", e essa ambiguidade num número que aparece como `ok` é o
+   pior resultado possível;
 2. todo `chunk_embedding` aponta para chunk existente da versão ativa, e a cobertura por seção bate com o
    recorte declarado de P-3;
 3. `lexema_df.total_chunks` corresponde à contagem real — df velha degrada a busca em silêncio, que é o
@@ -1124,7 +1177,7 @@ Dez etapas. A ordem continua sendo **o que se mede sem embedding vem antes** —
 | 7 | ✅ Fusão + varredura de pesos, `k` e `ef_search` | **a fusão bate as duas pernas e o teto do modelo: MRR 0,296 contra 0,257 da melhor perna e 0,137 da régua; a varredura de pesos não achou o que ajustar, e `ef_search` 1000 recupera 4,1 dos 5,7 pontos que o índice custava — §18** |
 | 8 | ✅ Repetir 6 e 7 com 768 dim, com um alvo de chunk menor e sem prefixo | **os três braços perdem ou empatam com a configuração que a fase já tinha: 768 dim perde (z = −4,1), sem prefixo perde (z = −5,2), alvo 1.200 empata cobrando 1,67× de tudo. O que mudou foi o `k` do RRF, de 60 para 200 — §18** |
 | 9 | ✅ Filtros + `EXPLAIN ANALYZE` das combinações (P-7) | **as três amarrações empatam, o planner larga os índices sozinho quando o filtro é estreito, e a desnormalização não se paga: o join custa 3,6% do plano e 5,1% do par de mesma seletividade. O achado foi outro — `iterative_scan = off` devolve 2 dos 20 vizinhos no cenário certo — §18** |
-| 10 | API + paginação + avaliação final | o número da entrega |
+| 10 | ✅ API + paginação + avaliação final | **o número da entrega: MRR 0,299, recall@20 de 53,8% e nDCG@10 de 0,330 sobre as 2.423 teses, contra 0,137 da régua lexical. A API entrega 53,3% ao ler os 200 de P-10 — meio ponto de recall. E a latência: p50 de 2,80 s contra o orçamento de 300 ms de P-5, com 78% dela na perna lexical — §18** |
 
 A **etapa 4 continua sendo o marco que mais importa**, e por um motivo que a GPU não mudou: existe um
 número de recuperação antes de qualquer embedding. A sondagem de §2.4 diz que ele não é baixo — 57% de
@@ -1167,7 +1220,8 @@ o custo de 36 horas tornava retórica.
 | **VRAM disputada com o Windows** (§2.8) | Rodada morre no meio por falta de memória na placa | Lote configurável, com redução automática e nova tentativa (§5); pico medido de 407 MB contra 3,1 GB livres |
 | `fp16` degradar a qualidade sem sintoma | Recuperação pior sem causa aparente | Conferido (cosseno > 0,999) e transformado em teste de regressão (§13) |
 | Rodada de embedding cai no meio | Perda de trabalho | Retomável por anti-junção, lista fechada antes da escrita ([D-025](DECISOES.md)), trava de [D-024](DECISOES.md) |
-| API respondendo com perna vetorial incompleta | Resultado ruim sem sintoma | `/saude` declara cobertura; invariante 2 de §13 |
+| ~~API respondendo com perna vetorial incompleta~~ **fechado na etapa 10** | Resultado ruim sem sintoma | `/saude` declara a cobertura como **razão** (vetores sobre o recorte de P-3, pelo mesmo `chunks_a_embeddar` que `./teiu embeddar` usa) e lista quatro problemas nomeados: sem vetor nenhum, cobertura parcial, sem índice HNSW, e `lexema_df` velha. A perna ausente também aparece na **resposta da busca**, em `aviso` — quem consome `/busca` não precisa consultar `/saude` para saber que recebeu meia fusão |
+| **O padrão de um parâmetro discordar do valor adotado** *(etapa 10)* | Recall pior sem sintoma nenhum | Achado por acidente: `EF_SEARCH` ficou em 100 por três etapas porque toda avaliação passava 1000 na linha de comando, e o caminho servido não passa. É o segundo caso do mesmo modo de falha (o primeiro foi o `k` do RRF na etapa 8). Mitigação adotada: teste que trava o valor com o motivo escrito, como o de `K_RRF` |
 | ~~Dependências saltam de 54 MB para 3,5 GB (CUDA)~~ **6,4 GB** (etapa 5) | Instalação e CI mais pesados | `requirements-ml.txt` separado, com a linha de CPU comentada ao lado (§5). **E a versão do torch presa a `+cu126`**: sem isso o pip instala a compilação de CUDA 13 do PyPI, que não fala com o driver desta máquina e não levanta erro ([D-032](DECISOES.md#d-032)) |
 | ~~36 h de CPU por rodada inviabiliza iterar~~ | — | **Resolvido por P-11**: 1 h 19 min na GPU. Era o risco nº 1 deste plano |
 
@@ -2131,9 +2185,143 @@ filtro não é seletivo o bastante para o planner largar o HNSW, nem largo o bas
 varrer muito. Estão dentro do orçamento de 300 ms de P-5 e são o primeiro lugar a olhar se o p95 da etapa 10
 decepcionar.
 
+> **A etapa 10 olhou, e a previsão estava invertida.** Esses dois cenários são os **melhores** casos da
+> requisição inteira — 0,55 s e 0,83 s de p50 contra 2,80 s sem filtro nenhum. A frase acima continua certa
+> sobre o que ela media: o filtro custa à perna vetorial. Ela erra como previsão porque o filtro encolhe a
+> perna **lexical** muito mais do que cobra da vetorial, e é a lexical que domina a requisição. Medir uma
+> perna não prediz a requisição. Ver a etapa 10 em §18.
+
 **A diferença entre frio e quente continua sendo o maior número deste banco.** Uma mesma consulta lexical
 mede 3.282 ms fria e 163 ms quente; a aferição acima mostra 2,9× entre duas medidas *quentes* da mesma
 coisa. Com `shared_buffers` de 128 MB contra 5.897 MB de `acordao_chunks` mais 1.331 MB de índice, medir só o
 quente descreveria um sistema com o corpus em RAM, que não é este — e é por isso que as duas colunas ficam.
 É o gatilho da 1ª alavanca de §14.1, e ele continua não disparado: o que esta etapa mede é latência de
 filtro, não de cache.
+
+> **A etapa 10 disparou.** Medindo a requisição inteira, a perna vetorial custa 490 ms onde a avaliação mede
+> 40 ms — e o fator isolado é a perna lexical rodando no meio, que despeja o HNSW dos 128 MB de
+> `shared_buffers` antes de a vetorial pedir por ele (40 ms → 1.488 ms de mediana com um fator por vez). O
+> gatilho da 1ª alavanca de §14.1 é este número.
+
+---
+
+### Etapa 10 — API, paginação e a avaliação fina *(2026-08-19)*
+
+Decisão em [D-037](DECISOES.md#d-037). Relatórios:
+`relatorios/fase2-avaliacao-20260819-1936.txt` (a rodada de 39 min, lida a 300),
+`relatorios/fase2-avaliacao-20260819-1934-ler200.txt` (a mesma, lida a 200 — o que a API entrega),
+`relatorios/fase2-latencia-20260819-1955.txt` (em processo) e `-2013.txt` (por HTTP).
+
+#### O número da entrega
+
+Uma passada única sobre as 2.423 teses, na configuração adotada — 384 dimensões, alvo 1.800, com prefixo,
+RRF `k` 200, pesos 1/1, `ef_search` 1000, 50 consultas de aquecimento descartadas:
+
+| | r@1 | r@5 | r@10 | **r@20** | **MRR** | **nDCG@10** | r@20 trecho |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| **A · a fusão, lida a 300 — a régua da avaliação** | **21,1%** | 39,3% | 46,1% | **53,8%** | **0,299** | **0,330** | **36,0%** |
+| **A′ · a mesma, lida a 200 — o que a API entrega (P-10)** | 21,0% | 39,0% | 45,2% | 53,3% | 0,297 | 0,326 | 35,0% |
+| C · a perna lexical — a régua de [D-031](DECISOES.md#d-031) | 6,1% | 20,8% | 29,3% | 39,7% | 0,137 | 0,163 | 19,6% |
+| D · a perna vetorial, `ef_search` 1000 | 18,6% | 33,0% | 40,5% | 46,8% | 0,257 | 0,285 | 29,5% |
+
+McNemar contra A, pareado consulta a consulta: a lexical perde **437 e ganha 96** (z = 14,8); a vetorial
+perde **248 e ganha 79** (z = 9,3). Os números de A reproduzem os de [D-035](DECISOES.md#d-035) na terceira
+casa, agora numa passada só e com a fusão medida junto das pernas — e é isso que faz deles o número da fase e
+não mais um resultado de comparação.
+
+**A paginação de P-10 custa meio ponto de recall@20 e 0,002 de MRR**, e a conta sai sem uma segunda passada
+de banco. As duas pernas ordenam antes de cortar, então os 200 primeiros de uma lista recuperada com
+`LIMIT 300` são exatamente os 200 que um `LIMIT 200` traria — inclusive na vetorial, porque
+`ef_efetivo(1000, 300)` e `ef_efetivo(1000, 200)` são os mesmos 1000 e o índice varre igual. `--ler` faz esse
+corte; ler mais fundo que o recuperado levanta erro em vez de inventar lista.
+
+#### A latência do caminho servido — o número que só esta etapa podia dar
+
+Cinco cenários × 60 consultas medidas, 20 de aquecimento descartadas antes de cada um. "em processo" é a
+busca chamada direto, com conexão nova por requisição como a API faz; "HTTP" é o servidor de verdade.
+
+| cenário | p50 | p95 | pior | fria md | lexical | vetorial | embeddar | conectar | montagem |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| **sem filtro** | **2,80 s** | **5,03 s** | 5,74 s | 3,11 s | **2,18 s** | 0,49 s | 23 ms | 7 ms | 26 ms |
+| sem filtro · página 5 | 2,57 s | 4,76 s | 8,22 s | 2,10 s | 2,04 s | 0,43 s | 23 ms | 7 ms | 26 ms |
+| colegiado num ano | 0,83 s | 2,04 s | 3,57 s | 1,73 s | 0,38 s | 0,28 s | 22 ms | 7 ms | 16 ms |
+| **relator num ano** | **0,55 s** | 0,69 s | 0,82 s | 0,67 s | 0,12 s | 0,38 s | 22 ms | 7 ms | 10 ms |
+| só o VOTO | 0,56 s | 0,96 s | 1,45 s | 0,74 s | 0,32 s | 0,16 s | 22 ms | 7 ms | 15 ms |
+
+Por HTTP os mesmos cenários dão 2,74 s, 2,58 s, 0,91 s, 0,59 s e 0,76 s de p50 — iguais dentro do ruído. **A
+diferença entre os dois relógios é 12–13 ms, constante nos cinco cenários**: é FastAPI mais a serialização de
+uma página de 20 itens com texto, mais o socket. Meio por cento da requisição.
+
+**Três leituras, e a segunda contradiz o que esta etapa foi procurar.**
+
+**A busca responde em 2,80 s, e o orçamento de P-5 é 300 ms.** Nove vezes. E **78% do tempo é a perna
+lexical** — não o índice vetorial, não a fusão, não o framework. Qualquer trabalho de latência daqui em
+diante começa em `busca_lexical`, e a etapa 3 já sabe onde: são 22 mil candidatos de mediana chegando ao
+`ts_rank_cd`.
+
+**O filtro acelera.** §18 da etapa 9 anotou "relator num ano" e "colegiado num ano" como os dois piores casos
+da perna vetorial, com a frase "são o primeiro lugar a olhar se o p95 da etapa 10 decepcionar". Olhou-se: eles
+são os dois **melhores** casos da requisição inteira — 0,55 s e 0,83 s contra 2,80 s. A observação continua
+certa sobre o que ela media, e errada como previsão, porque o filtro encolhe a perna lexical muito mais do
+que cobra da vetorial. **Medir uma perna não prediz a requisição**, e é essa a lição da etapa.
+
+**A página funda custa o mesmo que a primeira.** 2,57 s contra 2,80 s, e a diferença é ruído. É a promessa de
+P-10 medida: a página é uma fatia de uma lista que já está na memória, e só os 20 chunks dela vão ao banco
+buscar texto.
+
+#### Os 40 ms da perna vetorial não existem no caminho servido, e o motivo foi isolado
+
+O relatório da avaliação dá 50 ms de mediana para a perna vetorial; a etapa 9 mediu 2,3 ms sem filtro no
+`EXPLAIN`. No caminho servido são **490 ms**. Sobre a mesma amostra e a mesma configuração, medindo só a
+perna vetorial e mudando um fator por vez:
+
+| | mediana | p95 |
+|---|---:|---:|
+| uma conexão reusada, vetorial sozinha — **o que a avaliação faz** | **40 ms** | 64 ms |
+| conexão nova por consulta, vetorial sozinha | **230 ms** | 1.110 ms |
+| uma conexão, com a perna lexical rodando no meio | **1.488 ms** | 9.204 ms |
+
+São dois mecanismos, e os dois são reais. Um backend novo tem os caches dele frios, e isso custa 190 ms que
+**não** aparecem na coluna `conectar` — ela mede o `connect`, que são 7 ms, e o resto cai dentro do tempo da
+consulta. E a perna lexical, varrendo 22 mil candidatos, despeja as páginas do HNSW do `shared_buffers` antes
+de a vetorial pedir por elas.
+
+**É a evidência mais forte que o projeto já teve para a 1ª alavanca de §14.1**, e ela não é sobre o índice: é
+sobre 128 MB de `shared_buffers` contra 5.896 MB de `acordao_chunks` mais 1.331 MB de índice. A etapa 9
+escreveu que o gatilho "continua não disparado" porque o que ela media era latência de filtro; a etapa 10
+mede latência de requisição, e ali ele dispara.
+
+#### Dois defeitos que só o caminho servido revelou, e nenhum dos dois dá erro
+
+**`busca_vetorial.EF_SEARCH` continuou em 100 desde a etapa 6**, enquanto a fase adotava 1000. Todas as
+rodadas de avaliação passavam `--ef-search 1000` na linha de comando, então o padrão nunca foi exercitado —
+e o caminho servido não passa parâmetro nenhum. Ele usava o padrão, e o padrão entregava uma perna vetorial
+pior do que a que a fase mediu. Mesmo modo de falha do `k` do RRF na etapa 8: um valor escolhido por medição
+que não chegou ao lugar onde o valor é lido.
+
+**`no_teto` comparava a união das duas pernas com o teto de uma.** `recuperados` vai até o dobro de `teto`,
+então a resposta diria "no teto" sempre que as duas listas discordassem bastante, inclusive quando cada perna
+tivesse trazido tudo que havia. A pergunta certa é por perna: alguma delas devolveu tantos trechos quantos
+pediu?
+
+E um terceiro, que não é da busca: **dois relatórios no mesmo minuto se sobrescreviam em silêncio.** O
+carimbo de `relatorios/` tem granularidade de minuto, e `--varrer --ler 200` roda em segundos — ele apagou o
+relatório da rodada de 39 minutos que o produziu. O `.csv` e o `.json` sobreviveram por terem outro sufixo, e
+foi por isso que deu para reconstruir a partir do material. O carimbo continua em minutos, porque é a
+convenção citada na documentação inteira da fase; o que mudou é que ele nunca escreve por cima.
+
+#### O que a etapa 10 deixa anotado
+
+**O pool de conexões é uma alavanca com tamanho medido: 190 ms por requisição na perna vetorial.** Não se faz
+agora porque são 190 ms dentro de 2,80 s cuja maior fatia é outra coisa. Faz-se quando a perna lexical deixar
+de ser o gargalo — e aí o número já está aqui.
+
+**A perna lexical é o gargalo, e o alvo dela tem nome.** 2,18 s de 2,80 s, com 22 mil candidatos de mediana
+chegando ao ranqueamento. O teto de candidatos foi medido e descartado na etapa 3 porque custava recall
+([D-030](DECISOES.md#d-030)); o que sobrou da lista de §2.3 é a extensão de BM25, com o gatilho numérico que
+§16 previa — e ele agora tem número.
+
+**A avaliação continua medindo enunciados, não perguntas de gente.** Vale para a latência como vale para o
+recall: enunciados são densos e ricos em termo raro, e uma consulta digitada tem menos termos e mais comuns.
+O sentido do desvio não é óbvio — menos termos raros pode significar menos candidatos ou muito mais —, e por
+isso a latência de JUR02 na mão de um usuário continua não medida.

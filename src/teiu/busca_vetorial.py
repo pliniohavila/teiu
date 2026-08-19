@@ -54,9 +54,21 @@ from .filtros import ESTRATEGIA, Filtros, amarrar
 K = 20
 PROFUNDIDADE = 300
 
-# O padrão do pgvector é 40. 100 é o ponto de partida da etapa 7 — ele não é
-# resultado de medição nenhuma ainda, e é por isso que o relatório o imprime.
-EF_SEARCH = 100
+# O padrão do pgvector é 40; 100 era o ponto de partida da etapa 7, escolhido sem
+# medição nenhuma. **1000 é medido, e a etapa 10 descobriu que ele nunca tinha
+# chegado ao padrão.**
+#
+# A etapa 7 varreu o parâmetro e achou o número que importava: 300 → 1000 devolve
+# 4,1 dos 5,7 pontos de recall@20 que o índice HNSW custava (42,8% → 46,9% na
+# perna sozinha) por 11 ms de latência (24 → 35 ms). Todas as rodadas de
+# avaliação das etapas 7 a 9 passaram `--ef-search 1000` explicitamente, e por
+# isso ninguém notou que a constante continuava em 100 — a etapa 10 notou porque
+# o caminho servido não passa parâmetro nenhum: ele usa o padrão, e o padrão
+# entregava uma perna vetorial pior do que a que a fase adotou, sem sintoma.
+#
+# É o mesmo modo de falha do `k` do RRF na etapa 8, e a mesma correção: quando a
+# medição escolhe um valor, ele vira o padrão. Ver D-034 e D-037.
+EF_SEARCH = 1000
 
 # Teto do pgvector para `hnsw.ef_search`.
 EF_SEARCH_MAXIMO = 1000

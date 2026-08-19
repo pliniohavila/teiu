@@ -36,7 +36,7 @@ uma pergunta da varredura, que compara *configurações sobre as mesmas consulta
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Sequence
 
@@ -633,6 +633,53 @@ def carregar(destino: Path) -> Material:
                 extras=d.get("extras", {}),
             ))
     return material
+
+
+def truncar(material: Material, quantos: int) -> Material:
+    """O mesmo material lido mais raso — o que a etapa 10 precisa e a 7 não.
+
+    A avaliação lê 300 trechos por perna de propósito, para poder dizer "o
+    acórdão certo estava na posição 217, mal ordenado" (D-031). A API lê 200
+    (P-10), e a pergunta da etapa 10 é o número que **ela** entrega, não o que o
+    laboratório mede. Remedir com outra profundidade seriam duas passadas de
+    banco; truncar é exato e custa milissegundos.
+
+    **E é exato, não aproximado**, o que não seria verdade no sentido contrário.
+    As duas pernas ordenam antes de cortar — `ORDER BY ts_rank_cd` numa,
+    distância do vizinho na outra —, então os 200 primeiros de uma lista
+    recuperada com `LIMIT 300` são os mesmos 200 que um `LIMIT 200` traria. No
+    caso do HNSW isso depende de `ef_search` não mudar com o `k`, e não muda:
+    `ef_efetivo(1000, 300)` e `ef_efetivo(1000, 200)` são os mesmos 1000, então
+    o índice varre igual e devolve a mesma ordem. Ler **mais fundo** do que se
+    recuperou é que seria inventar lista, e por isso não há caminho para isso.
+
+    O que não se trunca é a união de chunks de cada consulta: os itens que
+    sobraram fora das listas simplesmente deixam de ser visitados, e os índices
+    de `ouro` e `acordaos` continuam apontando para onde apontavam. Reindexar a
+    união economizaria memória que ninguém está pagando e introduziria a única
+    classe de erro que este arquivo tem — trocar a identidade dentro da consulta.
+    """
+    if quantos <= 0:
+        raise ValueError("a profundidade de leitura tem de ser positiva")
+    recuperada = material.meta.get("profundidade")
+    if recuperada and quantos > recuperada:
+        raise ValueError(
+            f"o material foi recuperado com {recuperada} trechos por perna e "
+            f"não dá para ler {quantos}: as listas não existem. Remeça a "
+            f"recuperação com --profundidade {quantos}."
+        )
+    cortado = Material(
+        pernas=[dict(p) for p in material.pernas],
+        meta={**material.meta, "profundidade": quantos,
+              "profundidade_recuperada": recuperada},
+    )
+    for consulta in material.consultas:
+        cortado.consultas.append(replace(
+            consulta,
+            listas={nome: lista[:quantos]
+                    for nome, lista in consulta.listas.items()},
+        ))
+    return cortado
 
 
 # ------------------------------------------------------------- o relatório

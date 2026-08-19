@@ -1204,3 +1204,130 @@ Duas latências ficam anotadas como pendência e não como decisão: **"relator 
 mesmo motivo por lados opostos — o filtro não é seletivo o bastante para o planner largar o HNSW, nem largo
 o bastante para o índice não ter de varrer muito. Estão dentro do orçamento de 300 ms de P-5, e são o
 primeiro lugar a olhar se o p95 da etapa 10 decepcionar.
+
+## D-037 — 2026-08-19 20:22 — A API de §10, a paginação de P-10, e o que a latência do caminho servido revelou · vigente
+
+**Contexto.** A etapa 10 fecha a Fase 2. As peças da busca existiam todas — as duas pernas desde as etapas
+4 e 6, a fusão desde a 7, os filtros desde a 9 —, e nenhuma delas tinha sido posta junto no caminho que um
+usuário atravessa. A pergunta da etapa não era "a busca funciona": era **o que ela entrega quando é servida**,
+que é uma pergunta diferente e nunca tinha sido feita.
+
+**Decisão.**
+
+**1. A busca híbrida servível é um módulo próprio, e ele reusa a fusão da avaliação.** `src/teiu/busca.py`
+roda as duas pernas com os filtros dentro ([D-036](#d-036)), funde com a **mesma** `fusao.fundir` de §8 e
+monta a página. Não há uma segunda implementação da fusão: se houvesse, o número que a avaliação mede
+deixaria de ser o número que a API entrega no dia em que uma das duas mudasse.
+
+**2. A paginação é dentro do conjunto recuperado, como P-10 escreve, e a resposta declara o limite em três
+campos.** `recuperados` é o tamanho do conjunto fundido, `teto` é quanto cada perna trouxe (200) e `no_teto`
+diz se alguma delas encheu. Os três, e não só o primeiro, porque "recuperei 200" é ambíguo entre "achei
+exatamente 200" e "parei em 200".
+
+**3. A página se hidrata sozinha.** As pernas rodam sem texto; o texto, a sequência e a âncora do acórdão
+vêm numa consulta só, sobre os `chunk_id` **da página**. Medido: a página 5 custa **2,57 s** contra 2,80 s
+da página 1 — a promessa de P-10 se paga, e a diferença entre as duas é ruído.
+
+**4. A perna vetorial ausente é um estado, não um erro.** Sem torch, sem placa ou com o corpus a meio
+embeddar, a API sobe, responde com a perna lexical e declara isso em `aviso` e em `/saude`. Daí
+`requirements-api.txt` ser separado de `requirements-ml.txt`: API sem modelo é instalação legítima.
+
+**5. `ef_search` passa de 100 para 1000 no padrão, e `busca_vetorial.EF_SEARCH` deixa de discordar da
+configuração adotada.**
+
+**Por quê.**
+
+**O número da entrega, e ele é o mesmo que a fase vinha medindo.** Numa passada única sobre as 2.423 teses,
+na configuração adotada — 384 dimensões, alvo 1.800, com prefixo, RRF `k` 200, pesos 1/1, `ef_search` 1000:
+
+| | r@1 | r@20 | **MRR** | **nDCG@10** | r@20 trecho |
+|---|---:|---:|---:|---:|---:|
+| **a fusão, como a avaliação a lê (300 trechos)** | **21,1%** | **53,8%** | **0,299** | **0,330** | **36,0%** |
+| **a fusão, como a API a lê (200 trechos, P-10)** | 21,0% | 53,3% | 0,297 | 0,326 | 35,0% |
+| a perna lexical — a régua de [D-031](#d-031) | 6,1% | 39,7% | 0,137 | 0,163 | 19,6% |
+| a perna vetorial, `ef_search` 1000 | 18,6% | 46,8% | 0,257 | 0,285 | 29,5% |
+
+**A paginação de P-10 custa meio ponto de recall@20 e 0,002 de MRR.** Ler 200 em vez de 300 é a única
+diferença entre as duas primeiras linhas, e ela é medida sem uma segunda passada de banco: as pernas ordenam
+antes de cortar, então os 200 primeiros de uma lista de 300 são exatamente os 200 que um `LIMIT 200` traria.
+É o que `./teiu avaliar --varrer --ler 200` faz.
+
+**A latência é o que a etapa achou, e ela está 9× acima do orçamento de P-5.** Sem filtro: **p50 de 2,80 s e
+p95 de 5,03 s**, contra os 300 ms de P-5. A decomposição diz para onde olhar, e não é para onde a etapa 9
+apontava:
+
+| | p50 | lexical | vetorial | embeddar | conectar | montagem | HTTP |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| sem filtro | **2,80 s** | **2,18 s** | 0,49 s | 23 ms | 7 ms | 26 ms | 13 ms |
+| sem filtro · página 5 | 2,57 s | 2,04 s | 0,43 s | 23 ms | 7 ms | 26 ms | 12 ms |
+| colegiado num ano | 0,83 s | 0,38 s | 0,28 s | 22 ms | 7 ms | 16 ms | 12 ms |
+| relator num ano | **0,55 s** | 0,12 s | 0,38 s | 22 ms | 7 ms | 10 ms | 12 ms |
+| só o VOTO | 0,56 s | 0,32 s | 0,16 s | 22 ms | 7 ms | 15 ms | 13 ms |
+
+**A perna lexical é 78% da requisição**, e é ela — não o índice vetorial, não a fusão, não o framework — o
+alvo de qualquer trabalho de latência nesta fase.
+
+**O filtro acelera, e isso contradiz a leitura que a etapa 9 deixou anotada.** §18 registrou "relator num
+ano" e "colegiado num ano" como os dois piores casos **da perna vetorial**, com a frase "são o primeiro lugar
+a olhar se o p95 da etapa 10 decepcionar". Olhou-se, e eles são os dois **melhores** casos da requisição
+inteira: 0,55 s e 0,83 s contra 2,80 s sem filtro. A observação da etapa 9 continua certa sobre o que ela
+media — o filtro custa à perna vetorial — e errada como previsão, porque o filtro encolhe a perna lexical
+muito mais do que cobra da vetorial. Medir uma perna não prediz a requisição.
+
+**FastAPI, JSON e socket custam 13 ms.** Constantes nos cinco cenários, 0,5% da requisição. A escolha de
+framework não está no caminho crítico, e agora isso é número e não impressão.
+
+**Os 40 ms da perna vetorial da avaliação não existem no caminho servido, e o motivo foi isolado.** Sobre a
+mesma amostra e a mesma configuração, medindo só a perna vetorial:
+
+| | mediana | p95 |
+|---|---:|---:|
+| uma conexão reusada, vetorial sozinha — **é o que a avaliação faz** | **40 ms** | 64 ms |
+| conexão nova por consulta, vetorial sozinha | **230 ms** | 1.110 ms |
+| uma conexão, com a perna lexical rodando no meio | **1.488 ms** | 9.204 ms |
+
+São dois mecanismos, os dois reais. O backend novo tem caches frios, e isso custa 190 ms que **não** aparecem
+na coluna `conectar` — eles caem dentro do tempo da consulta. E a perna lexical, que varre 22 mil candidatos,
+despeja as páginas do HNSW do `shared_buffers` de 128 MB antes de a vetorial pedir por elas. É a evidência
+mais forte que o projeto já teve para a 1ª alavanca de §14.1, e ela não é sobre o índice: é sobre 128 MB de
+cache contra 5.896 MB de tabela mais 1.331 MB de índice.
+
+**Dois defeitos que só o caminho servido revelou, e nenhum dos dois dá erro.**
+
+O primeiro: **`busca_vetorial.EF_SEARCH` continuou em 100 desde a etapa 6.** A etapa 7 mediu que 1000 devolve
+4,1 dos 5,7 pontos de recall@20 que o índice custa, por 11 ms ([D-034](#d-034)) — e todas as rodadas de
+avaliação passaram `--ef-search 1000` na linha de comando, então ninguém notou que o padrão discordava. O
+caminho servido não passa parâmetro nenhum: ele usa o padrão, e o padrão entregava uma perna vetorial pior do
+que a que a fase adotou. Mesmo modo de falha do `k` do RRF na etapa 8, e mesma correção: quando a medição
+escolhe um valor, ele vira o padrão.
+
+O segundo: **`no_teto` comparava a união das duas pernas com o teto de uma.** `recuperados` vai até o dobro de
+`teto`, então a resposta diria "no teto" sempre que as duas listas discordassem bastante — inclusive quando
+cada perna tivesse trazido tudo que havia. A pergunta certa é por perna.
+
+E um terceiro, que não é da busca: **dois relatórios no mesmo minuto se sobrescreviam em silêncio.** O
+carimbo de `relatorios/` tem granularidade de minuto, e `--varrer --ler 200` roda em segundos: ele apagou o
+relatório da rodada de 39 minutos que o produziu. O `.csv` sobreviveu por ter outro sufixo, e por isso deu
+para reconstruir. O carimbo continua em minutos — é a convenção citada na documentação inteira da fase —, mas
+agora ele nunca escreve por cima: o segundo do minuto vira `-2`.
+
+**O que foi descartado.**
+
+*Um pool de conexões.* A conta existe e tem tamanho — 190 ms por requisição na perna vetorial —, e mesmo
+assim não se faz nesta etapa: são 190 ms dentro de uma requisição de 2,8 s cuja maior fatia é outra coisa. A
+alavanca fica registrada com número, para ser puxada quando a perna lexical deixar de ser o gargalo.
+
+*Paginação por keyset na busca híbrida.* P-10 já a rejeitava por argumento; a etapa a mantém rejeitada, e
+pelo motivo dele: com RRF o escore não é uma ordem estável sobre o corpus, porque depende de quais candidatos
+cada perna trouxe. O caminho **sem consulta** continua com keyset de verdade, que é honesto lá porque a ordem
+por data é estável.
+
+*Ler 300 na API para casar com a avaliação.* Custaria latência nas duas pernas para comprar meio ponto de
+recall@20 numa requisição que já está 9× acima do orçamento. O que se faz em vez disso é **medir** a
+diferença e declará-la, que é o que a linha "como a API a lê" da tabela acima é.
+
+**Consequência.** A Fase 2 fecha com busca híbrida servida por HTTP, recall medido em duas profundidades e
+latência decomposta em seis componentes. A Fase 3 monta a interface sobre estes endpoints e recebe a âncora
+de JUR07 em campos. E ela herda um número desconfortável e honesto: **a busca responde em 2,8 s, não em
+300 ms**, e o que está no caminho crítico é a perna lexical de P-5, não nada do que a fase acrescentou depois
+dela.

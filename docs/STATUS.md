@@ -4,10 +4,79 @@
 > Detalhe de fase concluída vive no plano da fase, não aqui.
 > Histórico de levas anteriores a "Onde parou": `git log`, [DECISOES.md](DECISOES.md).
 
-**Última atualização:** 2026-08-19 18:20
-**Commit:** b79413e — Fase 2 etapa 9: filtro dentro de cada perna, e a desnormalização não se paga
+**Última atualização:** 2026-08-19 20:35
+**Commit:** (esta leva) — Fase 2 etapa 10: a API, a paginação de P-10 e o número da entrega
 
 ## Onde parou
+
+**Etapa 10 da Fase 2 concluída — a busca é servida por HTTP, e a fase tem número de entrega.** Módulos
+[`busca.py`](../src/teiu/busca.py) (a híbrida servível), [`api.py`](../src/teiu/api.py) (os quatro endpoints
+de §10) e [`latencia.py`](../src/teiu/latencia.py), os comandos `./teiu servir` e `./teiu servir --aferir`, e
+o `--ler` de `./teiu avaliar --varrer`. Decisão em [D-037](DECISOES.md), números em
+[§18 do plano da fase](plano-fase-2.md). **A Fase 2 está fechada.**
+
+**O número da entrega**, numa passada única sobre as 2.423 teses, na configuração adotada:
+
+| | r@1 | **r@20** | **MRR** | **nDCG@10** | r@20 trecho |
+|---|---:|---:|---:|---:|---:|
+| **a fusão, lida a 300 — a régua da avaliação** | **21,1%** | **53,8%** | **0,299** | **0,330** | **36,0%** |
+| **a mesma, lida a 200 — o que a API entrega (P-10)** | 21,0% | 53,3% | 0,297 | 0,326 | 35,0% |
+| a perna lexical — a régua de [D-031](DECISOES.md) | 6,1% | 39,7% | 0,137 | 0,163 | 19,6% |
+| a perna vetorial, `ef_search` 1000 | 18,6% | 46,8% | 0,257 | 0,285 | 29,5% |
+
+McNemar contra a fusão: a lexical perde 437 e ganha 96 (z = 14,8); a vetorial perde 248 e ganha 79 (z = 9,3).
+**A paginação de P-10 custa meio ponto de recall@20**, e a conta sai sem uma segunda passada de banco — as
+pernas ordenam antes de cortar, então truncar a 200 é exato e não aproximado.
+
+**A latência é a parte desconfortável, e ela é o achado da etapa: 2,80 s de p50 contra o orçamento de 300 ms
+de P-5.** Nove vezes. E o alvo não é nenhuma das peças que a fase acrescentou:
+
+| | p50 | lexical | vetorial | embeddar | conectar | montagem | HTTP |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| sem filtro | **2,80 s** | **2,18 s (78%)** | 0,49 s | 23 ms | 7 ms | 26 ms | 13 ms |
+| relator num ano | **0,55 s** | 0,12 s | 0,38 s | 22 ms | 7 ms | 10 ms | 12 ms |
+
+**O filtro acelera, e isso inverte a previsão que a etapa 9 tinha deixado por escrito.** §18 anotou "relator
+num ano" e "colegiado num ano" como os dois piores casos da perna vetorial, com a frase "são o primeiro lugar
+a olhar se o p95 da etapa 10 decepcionar". Olhou-se: são os dois **melhores** casos da requisição inteira. A
+observação continua certa sobre o que media — o filtro custa à perna vetorial — e erra como previsão, porque
+o filtro encolhe a lexical muito mais do que cobra da vetorial. **Medir uma perna não prediz a requisição.**
+
+**A página 5 custa o mesmo que a página 1** (2,57 s contra 2,80 s, diferença dentro do ruído). É a promessa
+de P-10 medida. **FastAPI, JSON e socket custam 13 ms** — 0,5% da requisição, constantes nos cinco cenários.
+
+**Os 40 ms da perna vetorial da avaliação não existem no caminho servido, e o fator foi isolado um por vez:**
+
+| | mediana |
+|---|---:|
+| uma conexão reusada, vetorial sozinha — **o que a avaliação faz** | **40 ms** |
+| conexão nova por consulta, vetorial sozinha | **230 ms** |
+| uma conexão, com a perna lexical rodando no meio | **1.488 ms** |
+
+A perna lexical varre 22 mil candidatos e despeja o HNSW dos 128 MB de `shared_buffers` antes de a vetorial
+pedir por ele. **É a evidência mais forte que o projeto já teve para a 1ª alavanca de §14.1**, e a etapa 9
+tinha escrito que o gatilho continuava não disparado — porque ela media latência de filtro, não de requisição.
+
+**Três defeitos achados, e nenhum dos três dava erro.** `busca_vetorial.EF_SEARCH` continuou em **100** desde
+a etapa 6 enquanto a fase adotava 1000: toda avaliação passava o valor na linha de comando, e o caminho
+servido não passa — ele usava o padrão, e o padrão entregava uma perna vetorial pior do que a medida. Mesmo
+modo de falha do `k` do RRF na etapa 8. `no_teto` comparava a **união** das duas pernas com o teto de **uma**,
+e a união vai até o dobro. E dois relatórios no mesmo minuto se sobrescreviam em silêncio — `--varrer --ler
+200` apagou o relatório da rodada de 39 minutos que o produziu; o `.csv` sobreviveu por ter outro sufixo, e foi
+por isso que deu para reconstruir.
+
+**Os 281 testes passam** (36 novos) e as **18 invariantes** também — a nova é a nº 1 de §13, a primeira
+checagem de `./teiu verificar` que não é uma consulta: ela roda três buscas de verdade e confere cada trecho
+devolvido contra a fatia que o banco diz. Consulta que não devolve nada conta como divergência, porque um
+zero de "nada foi conferido" é indistinguível de um zero de "tudo passou".
+
+**O que a etapa não faz.** Não mexe na perna lexical, que é o gargalo que ela mediu — isso é trabalho com
+tamanho conhecido e sem etapa marcada. Não põe pool de conexões: a alavanca vale 190 ms por requisição e a
+requisição custa 2,80 s, então ela espera a lexical sair da frente. E não mede o que JUR02 entrega a uma
+pessoa: as consultas continuam sendo enunciados do gabarito, e isso vale para a latência como sempre valeu
+para o recall.
+
+## Onde parou (leva anterior, 2026-08-19 18:20)
 
 **Etapa 9 da Fase 2 concluída — os filtros de §9 entram dentro de cada perna, e as três frases que P-7
 deixou em suspenso estão respondidas com número.** Módulo [`filtros.py`](../src/teiu/filtros.py),
@@ -599,26 +668,45 @@ plano de desenvolvimento ganhou caixas de progresso por fase.
   As duas coisas que "ainda não tinham forma" tomaram forma: o filtro seletivo contra o HNSW resolve-se com
   `hnsw.iterative_scan = 'relaxed_order'` dentro da CTE (sem ele, **2 dos 20** vizinhos no cenário certo), e
   o caminho sem consulta é `filtros.listar`, com keyset por `(data_sessao, id)` e `NULLS LAST`.
-- **Etapa 10 — API, paginação e a avaliação final.** É a próxima, e fecha a fase. Quatro rotas de §10
-  (`/busca`, `/acordaos/{id}`, `/acordaos/{id}/secoes/{secao}`, `/saude`), a paginação **dentro do conjunto
-  recuperado** de P-10 — que é diferente do keyset da listagem, e a resposta tem de declarar `recuperados:
-  200` —, e a invariante nº 1 de §13 em `./teiu verificar`: o trecho devolvido **pelo caminho da busca** é
-  `secao.texto[char_inicio:char_fim]`. A fusão com filtro não tem nada a inventar: cada perna já devolve a
-  lista filtrada, e `fusao.fundir` recebe listas prontas.
-  **Levar para a etapa 10 três coisas que a etapa 9 mediu:** (a) o pior caso de latência é a perna vetorial
-  com filtro de seletividade intermediária — "relator num ano" e "colegiado num mês", 45–167 ms contra
-  2,3 ms sem filtro; (b) o p50/p95 do critério de pronto nº 4 tem de dizer se é frio ou quente, porque neste
-  banco a diferença chega a 20×; (c) `--estrategia` e `--iterative-scan` existem na CLI porque foram
-  medidos, e os padrões já são os que a medição escolheu — a API não precisa expô-los.
+- ~~Etapa 10 — API, paginação e a avaliação final~~ — concluída em 2026-08-19 ([D-037](DECISOES.md)), e
+  **fecha a Fase 2**. As quatro rotas de §10, a paginação dentro do conjunto recuperado de P-10, a
+  invariante nº 1 de §13, e os dois números da entrega: **MRR 0,299 / recall@20 de 53,8%** e **p50 de
+  2,80 s contra o orçamento de 300 ms**. Das três coisas que a etapa 9 mandou levar, a primeira estava
+  invertida — os dois cenários apontados como piores casos são os **melhores** da requisição inteira, porque
+  o filtro encolhe a perna lexical mais do que cobra da vetorial. As outras duas se confirmaram: a coluna
+  fria está no relatório, e a API não expõe `--estrategia` nem `--iterative-scan`.
+- **A próxima é a Fase 3 — interface web** ([plano-desenvolvimento.md](plano-desenvolvimento.md)), e ela
+  **está bloqueada pela decisão de LGPD** de §17 do plano da fase: é a primeira fase que expõe a busca sobre
+  campos com nome de pessoa a quem não é o desenvolvedor. Ela monta sobre os endpoints que a etapa 10
+  entregou, e recebe deles a âncora de JUR07 em campos mais o inteiro teor da seção com as fronteiras de
+  todos os chunks — que é exatamente o que ela precisa para destacar o trecho dentro do documento.
+  **Antes dela, e sem etapa marcada, há um trabalho com tamanho conhecido: a perna lexical custa 2,18 s dos
+  2,80 s da requisição.** É o gargalo, foi medido, e a lista de opções é a de §2.3 menos o teto de
+  candidatos, que a etapa 3 já mediu e descartou por custar recall.
 
 ## Pendências abertas
 
-- **A perna vetorial com filtro de seletividade intermediária é o pior caso de latência da fase**, medido na
-  etapa 9 ([D-036](DECISOES.md)): "relator num ano" custa 60–167 ms e "colegiado num mês" 45–65 ms, contra
-  2,3 ms sem filtro. As duas faixas são ruins pelo mesmo motivo por lados opostos — o filtro não é seletivo
-  o bastante para o planner largar o HNSW, nem largo o bastante para o índice não ter de varrer muito.
-  Continua **dentro** do orçamento de 300 ms de P-5, e é o primeiro lugar a olhar se o p95 da etapa 10
-  decepcionar. `hnsw.max_scan_tuples` (padrão 20.000) é o botão que não foi varrido.
+- **A busca responde em 2,80 s e o orçamento de P-5 é 300 ms — nove vezes**, medido na etapa 10
+  ([D-037](DECISOES.md)) sobre a requisição inteira, com e sem HTTP. **78% do tempo é a perna lexical**
+  (2,18 s), com 22 mil candidatos de mediana chegando ao `ts_rank_cd`. Não é o índice vetorial (0,49 s),
+  não é a fusão nem a hidratação da página (26 ms), não é o framework (13 ms) e não é a conexão (7 ms). É a
+  maior dívida aberta da fase, e a única com alvo nomeado: a extensão de BM25 de §2.3, com o gatilho
+  numérico que §16 previa.
+- ~~A perna vetorial com filtro de seletividade intermediária é o pior caso de latência da fase~~ —
+  **invertido na etapa 10**: "relator num ano" e "colegiado num ano" são os dois **melhores** casos da
+  requisição inteira (0,55 s e 0,83 s contra 2,80 s sem filtro). O que a etapa 9 mediu continua verdadeiro
+  — o filtro custa à perna vetorial —, e a previsão estava errada porque o filtro encolhe a perna lexical
+  muito mais do que cobra da vetorial. Medir uma perna não prediz a requisição.
+  `hnsw.max_scan_tuples` (padrão 20.000) continua sendo um botão não varrido, e agora com menos motivo.
+- **Um pool de conexões vale 190 ms por requisição, e não se faz agora.** Medido na etapa 10 com um fator
+  por vez: a mesma consulta k-NN custa **40 ms** numa conexão reusada e **230 ms** numa conexão nova, e a
+  diferença cai dentro do tempo da consulta em vez da coluna `conectar` (que são 7 ms). São 190 ms dentro
+  de uma requisição de 2,80 s cuja maior fatia é outra coisa; a alavanca fica registrada com tamanho, para
+  ser puxada quando a perna lexical sair da frente.
+- **A latência de JUR02 na mão de uma pessoa continua não medida.** As consultas da aferição são enunciados
+  do gabarito — densos e ricos em termo raro —, e o risco de §16 vale para a latência como vale para o
+  recall. O sentido do desvio não é óbvio: menos termos raros pode significar menos candidatos ou muito
+  mais. Corrigir exige consultas escritas por gente, como o recall exige.
 - **O ruído de residência em `shared_buffers` limita o que qualquer medição de latência desta fase
   distingue: até 2,9× entre duas medidas da mesma consulta com a mesma configuração**, com as contagens de
   bloco batendo na unidade (etapa 9). Não é problema a resolver, é fato a declarar: toda tabela de latência
@@ -626,6 +714,11 @@ plano de desenvolvimento ganhou caixas de progresso por fase.
   também a leitura mais forte que existe hoje do gatilho da 1ª alavanca de §14.1 — `shared_buffers` de
   128 MB contra 5.897 MB de chunks mais 1.331 MB de índice —, que continua **não disparado**, porque o que
   ele compra é estabilidade de medição, não recall.
+  **A etapa 10 disparou o gatilho, e com um número maior.** A perna vetorial custa **40 ms** sozinha numa
+  conexão reusada e **1.488 ms** quando a perna lexical roda no meio, na mesma conexão e com a mesma
+  configuração — 37×. A lexical varre 22 mil candidatos e despeja o HNSW do cache antes de a vetorial pedir
+  por ele. Já não é estabilidade de medição: é latência de requisição, e é a 1ª alavanca de §14.1 que a
+  compra.
 - **`migrations/004_busca.sql` cita "Ver D-036" querendo dizer [D-028](DECISOES.md)** — a numeração
   pré-alocada que D-028 explica ter abandonado. Agora D-036 existe e é outra coisa (os filtros), então a
   referência ficou apontando para a decisão errada. **A migração não pode ser editada**: `db.migrar` compara

@@ -36,9 +36,19 @@ BRANCOS = " \\t\\n\\r"
 
 @dataclass
 class Checagem:
+    """Uma invariante do corpus, e como conferi-la.
+
+    Quase todas são uma consulta que conta o que não deveria existir — zero é
+    passar. A da etapa 10 não cabe nessa forma: §13 exige que o trecho seja
+    conferido **no caminho da API**, e o caminho da API não é uma consulta, é
+    Python chamando `busca.hibrida`. Daí `funcao`, que recebe `(conn, versao)` e
+    devolve o mesmo inteiro que um `count` devolveria.
+    """
+
     nome: str
     explicacao: str
-    sql: str
+    sql: str = ""
+    funcao: object = None
 
 
 CHECAGENS = [
@@ -277,6 +287,11 @@ CHECAGENS = [
         """,
     ),
     Checagem(
+        "trecho servido é fatia literal",
+        "o `trecho` que a API devolve tem que ser secao.texto[char_inicio:char_fim]",
+        funcao=lambda conn, versao: _trecho_servido_e_fatia(conn, versao),
+    ),
+    Checagem(
         "acórdão sem seção",
         "acórdão carregado sem nenhuma seção é registro sem texto — não é erro, é aviso",
         """
@@ -285,6 +300,79 @@ CHECAGENS = [
         """,
     ),
 ]
+
+# ------------------------------------- a invariante 1 de §13, na etapa 10
+
+# Três consultas, e as três passam por caminhos diferentes da busca: uma sem
+# filtro nenhum, uma com o filtro que se resolve no chunk e uma com o filtro
+# que exige a amarração com `acordaos` (D-036). Um único caminho conferido
+# deixaria os outros dois sem conferência — e o modo de falha desta invariante é
+# justamente montar a página com o offset de um chunk e o texto de outro, que só
+# aparece quando a hidratação corre sobre um conjunto que ela não ordenou.
+CONSULTAS_DA_API = (
+    ("tomada de contas especial com débito solidário", (), None),
+    ("dispensa de licitação emergencial", ("VOTO",), None),
+    ("aposentadoria com proventos integrais", (), "Plenário"),
+)
+
+# A fatia que o banco diz, para os offsets que a API devolveu — numa consulta
+# por página. `WITH ORDINALITY` preserva a ordem dos itens sem depender de o
+# planner devolver as linhas na ordem do array.
+SELECT_FATIAS = """
+SELECT t.ord, substr(s.texto, t.ini + 1, t.fim - t.ini)
+  FROM unnest(%(secoes)s::uuid[], %(inis)s::int[], %(fims)s::int[])
+       WITH ORDINALITY AS t(secao_id, ini, fim, ord)
+  JOIN acordao_secoes s ON s.id = t.secao_id
+ ORDER BY t.ord
+"""
+
+
+def _trecho_servido_e_fatia(conn, versao: str) -> int:
+    """Quantos trechos a API devolveria fora do lugar que ela mesma declara.
+
+    A checagem "fatia literal" já garante isso **na tabela**, e ela não basta:
+    §13 pede JUR07 conferido no caminho da API, porque entre a tabela e a
+    resposta há uma recuperação, uma fusão e uma hidratação, e é ali que um
+    trecho pode acabar apresentado com o offset de outro sem que nada na tabela
+    esteja errado. Uma citação com o offset trocado é pior que uma citação
+    ausente: ela aponta para um lugar que existe.
+
+    Consulta que não devolve nada conta como divergência. Um zero vindo de
+    "nenhum item foi conferido" é indistinguível de "todos passaram", e essa
+    ambiguidade num número que aparece como `ok` é o pior resultado possível.
+    """
+    from . import busca as mod_busca
+    from .filtros import Filtros
+
+    divergentes = 0
+    for consulta, secoes, colegiado in CONSULTAS_DA_API:
+        resposta = mod_busca.hibrida(
+            conn, consulta, versao=versao,
+            filtros=Filtros(secao=secoes, colegiado=(colegiado,) if colegiado else ()),
+            # Raso de propósito: a invariante é sobre a montagem da página, e
+            # ela é a mesma com 60 candidatos ou com 200. Ler 200 aqui poria
+            # três consultas caras dentro de `./teiu verificar` para conferir
+            # exatamente a mesma coisa.
+            recuperados=60, tamanho=20,
+        )
+        if not resposta.itens:
+            divergentes += 1
+            continue
+        with conn.cursor() as cur:
+            cur.execute(SELECT_FATIAS, {
+                "secoes": [i.secao_id for i in resposta.itens],
+                "inis": [i.char_inicio for i in resposta.itens],
+                "fims": [i.char_fim for i in resposta.itens],
+            })
+            fatias = [texto for _, texto in cur.fetchall()]
+        if len(fatias) != len(resposta.itens):
+            divergentes += len(resposta.itens) - len(fatias)
+        divergentes += sum(
+            1 for item, fatia in zip(resposta.itens, fatias)
+            if item.trecho != fatia
+        )
+    return divergentes
+
 
 # Informativas, não falhas: acórdão sem nenhum campo de texto existe no corpus, e
 # uma rodada de embedding interrompida é estado legítimo — retomável por
@@ -299,10 +387,13 @@ def verificar(
     resultados: list[tuple[str, int]] = []
     ok = True
     for checagem in CHECAGENS:
-        with conn.cursor() as cur:
-            cur.execute(checagem.sql, {"versao": versao, "maximo": maximo,
-                                       "fora": list(fora)})
-            (quantidade,) = cur.fetchone()
+        if checagem.funcao is not None:
+            quantidade = checagem.funcao(conn, versao)
+        else:
+            with conn.cursor() as cur:
+                cur.execute(checagem.sql, {"versao": versao, "maximo": maximo,
+                                           "fora": list(fora)})
+                (quantidade,) = cur.fetchone()
         resultados.append((checagem.nome, quantidade))
         if quantidade and checagem.nome not in APENAS_AVISO:
             ok = False

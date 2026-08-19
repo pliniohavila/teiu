@@ -443,3 +443,30 @@ def test_o_rotulo_curto_cai_para_a_descricao_quando_nao_ha_rotulo():
     descrição é o que impede a linha de sair em branco na tabela."""
     rodada = _rodada_falsa("")
     assert "descrição" in avaliar.rotulo_curto(0, rodada)
+
+
+# ------------------------------------------ o relatório não some (etapa 10)
+
+def test_dois_relatorios_no_mesmo_minuto_nao_se_sobrescrevem(tmp_path, monkeypatch):
+    """Regressão de uma perda real, e ela custou uma rodada de 39 minutos.
+
+    O carimbo dos relatórios tem granularidade de minuto. `--varrer --ler 200`
+    roda em segundos e saiu no mesmo minuto do `--fundir` que o produziu: o
+    segundo relatório escreveu por cima do primeiro, sem erro e sem aviso. O
+    `.csv` sobreviveu por ter outro sufixo, e foi por isso que deu para
+    reconstruir — o modo de falha, porém, é perda silenciosa de medição.
+    """
+    from teiu import cli, config
+
+    monkeypatch.setattr(config, "RELATORIOS_DIR", tmp_path)
+    monkeypatch.setattr(config, "RAIZ", tmp_path)
+    primeiro = cli._salvar_relatorio("a rodada longa", "teste-relatorio")
+    segundo = cli._salvar_relatorio("a revarredura", "teste-relatorio")
+
+    assert primeiro != segundo
+    assert primeiro.read_text(encoding="utf-8") == "a rodada longa"
+    assert segundo.read_text(encoding="utf-8") == "a revarredura"
+    assert segundo.name.endswith("-2.txt")
+
+    terceiro = cli._salvar_relatorio("a terceira", "teste-relatorio")
+    assert terceiro.name.endswith("-3.txt")

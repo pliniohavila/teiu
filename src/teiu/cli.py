@@ -12,13 +12,15 @@
   python -m teiu avaliacao gold         # localiza o trecho de ouro (P-8)
   python -m teiu avaliacao teto         # o efeito do teto sobre o recall
   python -m teiu lexemas --recalcular   # frequência de documento por lexema
-  python -m teiu buscar "texto"         # perna lexical (P-5)
+  python -m teiu buscar "texto"         # a busca híbrida — a mesma que a API serve
   python -m teiu avaliar --so-lexical   # a régua da fase (§11)
   python -m teiu embedding aferir       # o serviço de embedding (P-2, P-11)
   python -m teiu embeddar               # o corpus vira vetor (etapa 6)
   python -m teiu indexar                # o índice HNSW sobre os vetores
   python -m teiu buscar "texto" --colegiado Plenário --de 2026-01-01
   python -m teiu explicar               # o plano do Postgres com filtro (etapa 9)
+  python -m teiu servir                 # a API de §10 (etapa 10)
+  python -m teiu servir --aferir        # a latência do caminho servido
 """
 
 from __future__ import annotations
@@ -28,8 +30,9 @@ import sys
 from datetime import date, datetime
 from pathlib import Path
 
-from . import (atualizacao, avaliacao, avaliar, busca_lexical, busca_vetorial,
-               explicacao, filtros as mod_filtros, fusao,
+from . import (atualizacao, avaliacao, avaliar, busca as mod_busca,
+               busca_lexical, busca_vetorial,
+               explicacao, filtros as mod_filtros, fusao, latencia,
                chunking, config, db, download, embeddar, embedding, gold,
                indexacao, ingestao, manifesto, medicao, metricas,
                verificacao)
@@ -173,8 +176,24 @@ def _opcoes_de_filtro(p) -> None:
 
 
 def _salvar_relatorio(texto: str, nome: str):
+    """Grava o relatório carimbado pelo minuto, e **nunca por cima de outro**.
+
+    O carimbo tem granularidade de minuto porque é assim que os relatórios são
+    citados na documentação da fase, e trocá-lo por segundos renomearia uma
+    convenção inteira para resolver um caso de borda. O caso de borda, porém, é
+    real e a etapa 10 caiu nele: `--varrer --ler 200` roda em segundos e saiu no
+    mesmo minuto do `--fundir` que o produziu, apagando o relatório da rodada de
+    39 minutos. O `.csv` e o `.json` sobreviveram porque têm outro sufixo, e por
+    isso o estrago foi recuperável — mas o modo de falha é perda silenciosa de
+    medição, que é a única coisa que este projeto não pode ter.
+    """
     config.RELATORIOS_DIR.mkdir(parents=True, exist_ok=True)
-    destino = config.RELATORIOS_DIR / f"{nome}-{datetime.now():%Y%m%d-%H%M}.txt"
+    base = f"{nome}-{datetime.now():%Y%m%d-%H%M}"
+    destino = config.RELATORIOS_DIR / f"{base}.txt"
+    repeticao = 1
+    while destino.exists():
+        repeticao += 1
+        destino = config.RELATORIOS_DIR / f"{base}-{repeticao}.txt"
     destino.write_text(texto, encoding="utf-8")
     print(f"\nrelatório salvo em {destino.relative_to(config.RAIZ)}")
     return destino
@@ -695,11 +714,75 @@ def cmd_listar(args) -> int:
     return 0
 
 
-def cmd_buscar(args) -> int:
-    """A perna lexical pela linha de comando, agora com os filtros de §9.
+def cmd_buscar_hibrida(args) -> int:
+    """A busca de verdade pela linha de comando — a mesma que `GET /busca` serve.
 
-    Sem fusão ainda — ela é da etapa 10. Os filtros entram **dentro** da perna
-    (P-7), e sem consulta o comando cai na listagem de `cmd_listar`.
+    O critério de pronto nº 1 da fase exige que o comando e o endpoint devolvam
+    "exatamente o mesmo", e até a etapa 9 isso não era verdade: a CLI rodava uma
+    perna por vez. Não era um jeito diferente de fundir, era ausência de fusão —
+    e a saída que um humano usa para conferir a busca mostrava um ranking que
+    ninguém serve. Agora os dois chamam `busca.hibrida`, e o que muda entre eles
+    é só a formatação.
+    """
+    versao = _versao_de(args)
+    variante = _variante_de(args, versao)
+    embeddador = None
+    if not args.sem_vetorial:
+        embeddador = _embeddador_aquecido(variante.modelo, args.dispositivo)
+
+    with db.conectar() as conn:
+        resposta = mod_busca.hibrida(
+            conn, args.consulta, embeddador=embeddador,
+            filtros=_filtros_de(args), pagina=args.pagina, tamanho=args.k,
+            recuperados=args.recuperados, versao=versao, variante=variante,
+            ef_search=args.ef_search, estrategia=args.estrategia,
+            iterative_scan=args.iterative_scan, teto=args.teto or None,
+            limiar=args.limiar, quantos_termos=args.termos,
+        )
+
+    if resposta.aviso:
+        print(f"!! {resposta.aviso}\n")
+    if resposta.filtros and not resposta.filtros.vazio:
+        print(f"filtro: {resposta.filtros.descricao}\n")
+    for perna in resposta.pernas:
+        detalhe = perna.detalhe
+        extra = (f"termos {', '.join(detalhe['termos'])} · "
+                 f"{detalhe['candidatos']:,} candidatos"
+                 if perna.nome == "lexical"
+                 else f"ef_search {detalhe['ef_search']} · "
+                      f"iterative_scan {detalhe['iterative_scan'] or '—'}")
+        print(f"  {perna.nome:<9} {perna.trechos:>4} trechos em "
+              f"{perna.segundos:,.2f}s — {extra}")
+    print(f"\n{resposta.recuperados} trechos de {resposta.acordaos} acórdãos no "
+          f"conjunto recuperado{' — NO TETO' if resposta.no_teto else ''}; "
+          f"página {resposta.pagina} de {resposta.paginas} "
+          f"({resposta.segundos:,.2f}s)\n")
+
+    for posicao, item in enumerate(
+            resposta.itens, start=(resposta.pagina - 1) * resposta.tamanho + 1):
+        a = item.acordao
+        # As duas posições ao lado do RRF: é o que responde "por que este
+        # resultado apareceu", e é o que a API devolve em `escore`. Um traço quer
+        # dizer que aquela perna não trouxe este chunk, que é diferente de tê-lo
+        # trazido lá embaixo.
+        lex = f"L{item.lexico.posicao:>3}" if item.lexico else "L  —"
+        vet = f"V{item.vetorial.posicao:>3}" if item.vetorial else "V  —"
+        corpo = " ".join((item.trecho or "").split())
+        print(f"{posicao:>3}. {item.rrf:.5f} [{lex} {vet}]  "
+              f"Acórdão {a.num}/{a.ano} {a.colegiado} · {item.secao} "
+              f"[{item.char_inicio}:{item.char_fim}]")
+        print(f"     {corpo[:200]}{'…' if len(corpo) > 200 else ''}")
+    if resposta.pagina < resposta.paginas:
+        print(f"\npróxima página: --pagina {resposta.pagina + 1}")
+    return 0
+
+
+def cmd_buscar(args) -> int:
+    """O despachante dos quatro caminhos de busca da linha de comando.
+
+    Sem consulta é a listagem de §9; `--vetorial` e `--so-lexical` são as pernas
+    sozinhas, que continuam existindo porque é com elas que se depura uma delas;
+    e o padrão é a **fusão**, que é o que a API serve.
     """
     filtros = _filtros_de(args)
     if not args.consulta:
@@ -710,6 +793,8 @@ def cmd_buscar(args) -> int:
         return cmd_listar(args)
     if args.vetorial:
         return cmd_buscar_vetorial(args)
+    if not args.so_lexical:
+        return cmd_buscar_hibrida(args)
     versao = _versao_de(args)
     with db.conectar() as conn:
         busca = busca_lexical.buscar(
@@ -773,6 +858,102 @@ def cmd_explicar(args) -> int:
     destino = _salvar_relatorio(texto, "fase2-filtros")
     explicacao.salvar_medidas(rodada, destino.with_suffix(".jsonl"))
     print(f"medidas cruas em {destino.with_suffix('.jsonl').relative_to(config.RAIZ)}")
+    return 0
+
+
+def cmd_servir(args) -> int:
+    """Sobe a API de §10 — ou mede o caminho que ela serve, com `--aferir`.
+
+    Os dois no mesmo comando de propósito: o que `--aferir` mede é exatamente o
+    que `servir` entrega, e um comando separado convidaria os dois a divergirem.
+    """
+    if args.aferir:
+        return _aferir_api(args)
+
+    from . import api
+
+    print(f"{api.TITULO} — versão {config.VERSAO_PIPELINE}")
+    with db.conectar() as conn:
+        estado = mod_busca.saude(
+            conn, variante=_variante_de(args, _versao_de(args)),
+            versao=_versao_de(args),
+        )
+    for problema in estado.get("problemas", []):
+        print(f"!! {problema}")
+    print(f"   chunking {estado['versao_chunking']} · "
+          f"{estado['chunks']:,} chunks · {estado['vetores']:,} vetores "
+          f"({estado['cobertura']:.1%} do recorte de P-3)")
+    print(f"\nhttp://{args.host}:{args.porta}/saude   "
+          f"http://{args.host}:{args.porta}/docs\n")
+    api.servir(porta=args.porta, host=args.host, sem_vetorial=args.sem_vetorial)
+    return 0
+
+
+def _aferir_api(args) -> int:
+    """A latência do caminho servido — o número de entrega da etapa 10.
+
+    Em processo por padrão, e por HTTP com `--url`. Os dois medem a mesma busca;
+    o que o segundo acrescenta é FastAPI, a serialização e o socket, e a
+    diferença entre as duas colunas é o tamanho desse acréscimo. Rodar os dois
+    na mesma leva é o que permite dizer se vale mexer em algum deles.
+    """
+    versao = _versao_de(args)
+    variante = _variante_de(args, versao)
+    embeddador = None
+    if not args.sem_vetorial and not args.url:
+        embeddador = _embeddador_aquecido(variante.modelo, args.dispositivo)
+
+    with db.conectar() as conn:
+        casos = busca_lexical.amostra(
+            conn, args.consultas + args.aquecer, args.ano_inicial)
+        estado = mod_busca.saude(conn, variante=variante, versao=versao)
+    if not casos:
+        print("erro: nenhuma tese no gabarito — rode `./teiu avaliacao carregar`",
+              file=sys.stderr)
+        return 1
+    consultas = [c.enunciado for c in casos]
+
+    lista = latencia.cenarios(ano=args.ano_dos_filtros,
+                              colegiado=args.colegiado_do_filtro,
+                              relator=args.relator_do_filtro)
+    rodadas = []
+    for cenario in lista:
+        print(f"  {cenario.nome} …", flush=True)
+        if args.url:
+            rodada = latencia.medir_por_http(
+                args.url, consultas, cenario, aquecimento=args.aquecer,
+                recuperados=args.recuperados)
+        else:
+            rodada = latencia.medir_em_processo(
+                db.conectar, consultas, cenario, embeddador=embeddador,
+                aquecimento=args.aquecer, recuperados=args.recuperados,
+                versao=versao, variante=variante, ef_search=args.ef_search)
+        rodadas.append(rodada)
+        print(f"    p50 {rodada.p50():.3f}s · p95 {rodada.p95():.3f}s "
+              f"· {len(rodada.medidas)} medidas", flush=True)
+
+    cabecalho = [
+        "Cabeçalho (§11)",
+        f"  onde ................ {args.url or 'em processo, sem HTTP'}",
+        f"  chunking ............ {versao} — {estado['chunks']:,} chunks",
+        f"  variante ............ {estado['variante']}",
+        f"  vetores ............. {estado['vetores']:,} de "
+        f"{estado['recorte_vetorial']:,} ({estado['cobertura']:.1%} do recorte "
+        "de P-3)",
+        f"  índice .............. {estado['indice'] or 'AUSENTE'}",
+        f"  perna vetorial ...... "
+        + ("desligada nesta aferição" if not embeddador and not args.url
+           else f"ef_search {busca_vetorial.ef_efetivo(args.ef_search, args.recuperados)}"),
+        f"  recuperados ......... {args.recuperados} candidatos por perna (P-10)",
+        f"  consultas ........... {args.consultas} por cenário, "
+        f"{args.aquecer} de aquecimento descartadas antes",
+        "  as consultas ........ enunciados da Jurisprudência Selecionada. São",
+        "                        enunciados, não perguntas de gente — o risco de",
+        "                        §16 vale aqui como vale no recall",
+    ]
+    texto = latencia.relatorio(rodadas, cabecalho)
+    print("\n" + texto)
+    _salvar_relatorio(texto, "fase2-latencia")
     return 0
 
 
@@ -1334,6 +1515,15 @@ def _varrer(args) -> int:
     print(f"revarrendo {caminho.with_suffix('').name}: "
           f"{len(material.pernas)} pernas × {len(material.consultas):,} consultas, "
           f"recuperadas em {material.meta.get('emitido_em', '?')}\n")
+    if args.ler:
+        try:
+            material = fusao.truncar(material, args.ler)
+        except ValueError as exc:
+            print(f"erro: {exc}", file=sys.stderr)
+            return 1
+        print(f"lendo {args.ler} trechos por perna em vez dos "
+              f"{material.meta['profundidade_recuperada']} recuperados — "
+              f"é a profundidade que a API serve (P-10)\n")
     # Os parâmetros de leitura vêm do **material**, e não da linha de comando:
     # revarrer não pode reinterpretar com outro `k` uma lista que foi recuperada
     # com o `k` de lá. O que a linha de comando escolhe é a grade da fusão.
@@ -1666,6 +1856,11 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--varrer", default=None, metavar="ARQUIVO",
                    help="revarre um material já gravado (o .jsonl/.json de uma "
                         "rodada --fundir), sem tocar no banco")
+    p.add_argument("--ler", type=int, default=None, metavar="N",
+                   help="com --varrer: funde só os N primeiros trechos de cada "
+                        "perna, em vez dos recuperados. É como se mede o que a "
+                        f"API entrega, que lê {mod_busca.RECUPERADOS} (P-10). "
+                        "Ler mais fundo que o recuperado não existe")
     p.add_argument("--razoes", default=None, metavar="W[,W...]",
                    help="pesos da perna vetorial a varrer, com a lexical em 1,0; "
                         f"padrão: {','.join(f'{r:g}' for r in fusao.RAZOES)}")
@@ -1796,7 +1991,18 @@ def main(argv: list[str] | None = None) -> int:
     # cai na listagem por data com keyset de verdade.
     p.add_argument("consulta", nargs="?", default=None)
     p.add_argument("--vetorial", action="store_true",
-                   help="usa a perna vetorial em vez da lexical (§7)")
+                   help="só a perna vetorial (§7), sem fundir")
+    p.add_argument("--so-lexical", action="store_true",
+                   help="só a perna lexical (P-5), sem fundir e sem carregar o "
+                        "modelo — é a régua de D-031")
+    p.add_argument("--sem-vetorial", action="store_true",
+                   help="funde só o que houver: responde sem a perna vetorial e "
+                        "diz que respondeu, como a API faz sem o modelo")
+    p.add_argument("--pagina", type=int, default=1,
+                   help="a página dentro do conjunto recuperado (P-10)")
+    p.add_argument("--recuperados", type=int, default=mod_busca.RECUPERADOS,
+                   help=f"candidatos por perna antes da fusão; padrão "
+                        f"{mod_busca.RECUPERADOS} (P-10)")
     p.add_argument("--modelo", default=None, help=f"padrão: {config.MODELO_EMBEDDING}")
     p.add_argument("--dispositivo", default=None, choices=["auto", "cuda", "cpu"])
     p.add_argument("--ef-search", type=int, default=busca_vetorial.EF_SEARCH,
@@ -1817,6 +2023,38 @@ def main(argv: list[str] | None = None) -> int:
     _opcoes_de_filtro(p)
     _opcoes_de_chunking(p)
     p.set_defaults(func=cmd_buscar)
+
+    p = sub.add_parser("servir", help="sobe a API de §10 (etapa 10)")
+    p.add_argument("--porta", type=int, default=8000)
+    p.add_argument("--host", default="127.0.0.1",
+                   help="padrão local; 0.0.0.0 expõe na rede, e a LGPD de §17 "
+                        "ainda não foi resolvida")
+    p.add_argument("--sem-vetorial", action="store_true",
+                   help="não carrega o modelo: a API responde só com a perna "
+                        "lexical e declara isso em /saude")
+    p.add_argument("--aferir", action="store_true",
+                   help="não sobe nada: mede a latência do caminho servido e "
+                        "escreve o relatório da etapa 10")
+    p.add_argument("--url", default=None,
+                   help="com --aferir: mede por HTTP contra um servidor já no "
+                        "ar, em vez de em processo")
+    p.add_argument("--consultas", type=int, default=latencia.CONSULTAS,
+                   help=f"com --aferir: medidas por cenário (padrão {latencia.CONSULTAS})")
+    p.add_argument("--aquecer", type=int, default=latencia.AQUECIMENTO,
+                   help="com --aferir: consultas descartadas antes de medir")
+    p.add_argument("--recuperados", type=int, default=mod_busca.RECUPERADOS,
+                   help=f"candidatos por perna antes da fusão (P-10); padrão "
+                        f"{mod_busca.RECUPERADOS}")
+    p.add_argument("--ef-search", type=int, default=busca_vetorial.EF_SEARCH)
+    p.add_argument("--modelo", default=None, help=f"padrão: {config.MODELO_EMBEDDING}")
+    p.add_argument("--dispositivo", default=None, choices=["auto", "cuda", "cpu"])
+    p.add_argument("--ano-inicial", type=int, default=None)
+    p.add_argument("--ano-dos-filtros", type=int, default=2025,
+                   help="o ano usado nos cenários com filtro de data")
+    p.add_argument("--colegiado-do-filtro", default="Plenário")
+    p.add_argument("--relator-do-filtro", default="VITAL DO RÊGO")
+    _opcoes_de_chunking(p)
+    p.set_defaults(func=cmd_servir)
 
     args = parser.parse_args(argv)
     return args.func(args)

@@ -257,12 +257,24 @@ caberia no orçamento desta máquina.
   que P-7 punha em reserva **não se faz** — o join custa 4,2% do plano contra um gatilho de 20%. Filtro sem
   consulta textual é caminho próprio, com paginação por keyset, que aqui é honesta porque a ordem por data é
   estável.)*
-- [ ] Endpoints REST e paginação.
-- [ ] **Avaliação automática** contra a Jurisprudência Selecionada; pesos da fusão ajustados por essa
-  métrica. *(São 2.423 teses no recorte, 100% casadas com o banco; a perna lexical sozinha recupera
-  **39,7%** no top-20 — é essa a linha de base que a fusão tem de bater. Os "~57%" que esta linha trazia
-  eram de uma sondagem de 60 consultas e não se reproduziram: ver [D-031](DECISOES.md).)*
-- [ ] **Entrega:** busca funcionando com recall medido, não presumido.
+- [x] Endpoints REST e paginação. *(Etapa 10, [D-037](DECISOES.md): `GET /busca` com os sete filtros e a
+  paginação de P-10, `GET /acordaos/{id}`, `GET /acordaos/{id}/secoes/{secao}` e `GET /saude`, em FastAPI,
+  com a âncora de JUR07 em campos e a posição de cada perna em todo resultado. A paginação acontece
+  **dentro** do conjunto recuperado e o limite é declarado: com RRF o escore não é ordem estável sobre o
+  corpus, e keyset seria promessa que o método não cumpre — o caminho **sem consulta** tem keyset de
+  verdade. Medido: a página 5 custa **2,57 s** contra 2,80 s da página 1, e a leitura mais rasa de P-10
+  cobra meio ponto de recall@20.)*
+- [x] **Avaliação automática** contra a Jurisprudência Selecionada; pesos da fusão ajustados por essa
+  métrica. *(São 2.423 teses no recorte, 100% casadas com o banco. A régua lexical é **39,7%** de
+  recall@20 ([D-031](DECISOES.md)); os "~57%" que esta linha trazia eram de uma sondagem de 60 consultas e
+  não se reproduziram. Os pesos foram varridos em 350 pontos na etapa 7 e o que a varredura mudou foi o `k`
+  do RRF, de 60 para 200, isolado na etapa 8 ([D-035](DECISOES.md)).)*
+- [x] **Entrega:** busca funcionando com recall medido, não presumido. *(Etapa 10, [D-037](DECISOES.md):
+  **MRR 0,299, recall@20 de 53,8% e nDCG@10 de 0,330** sobre as 2.423 teses, numa passada única, contra
+  0,137 e 39,7% da perna lexical sozinha — McNemar de 437 ganhas contra 96 perdidas, z = 14,8. Servida por
+  HTTP, a API entrega **53,3%** ao ler os 200 candidatos de P-10. E a latência, que é a parte
+  desconfortável: **p50 de 2,80 s contra o orçamento de 300 ms de P-5**, com **78% dela na perna
+  lexical** — não no índice vetorial, não na fusão, não no framework, que custa 13 ms.)*
 
 ### Fase 3 — Interface web
 
