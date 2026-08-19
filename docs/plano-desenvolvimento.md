@@ -250,7 +250,13 @@ caberia no orçamento desta máquina.
   ([D-033](DECISOES.md)). A fusão bate **até a busca vetorial exata**, que é o teto do modelo sem o custo do
   índice. Os pesos de P-6 — RRF `k` 60, 1,0/1,0 — sobreviveram a uma varredura de 350 pontos: o argmax ganha
   0,006 de MRR e perde recall.)*
-- [ ] Filtros por processo, relator, data, colegiado, tipo de processo — SQL puro, combináveis com a busca.
+- [x] Filtros por processo, relator, data, colegiado, tipo de processo — SQL puro, combináveis com a busca.
+  *(Etapa 9, [D-036](DECISOES.md): sete filtros — os cinco desta linha mais tribunal e seção —, todos
+  combináveis entre si e com as duas pernas. Entram **dentro** de cada perna, nunca sobre o resultado
+  fundido: filtrar depois do `LIMIT` devolve a página vazia em todos os cenários medidos. A desnormalização
+  que P-7 punha em reserva **não se faz** — o join custa 4,2% do plano contra um gatilho de 20%. Filtro sem
+  consulta textual é caminho próprio, com paginação por keyset, que aqui é honesta porque a ordem por data é
+  estável.)*
 - [ ] Endpoints REST e paginação.
 - [ ] **Avaliação automática** contra a Jurisprudência Selecionada; pesos da fusão ajustados por essa
   métrica. *(São 2.423 teses no recorte, 100% casadas com o banco; a perna lexical sozinha recupera

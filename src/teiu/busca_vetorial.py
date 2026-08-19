@@ -46,6 +46,7 @@ from typing import Sequence
 
 from . import chunking, config, embedding
 from .busca_lexical import Trecho, agrupar_por_acordao
+from .filtros import ESTRATEGIA, Filtros, amarrar
 
 # Quantos acórdãos distintos a busca devolve, e quantos trechos ela lê para
 # chegar neles. Os mesmos números da perna lexical, porque comparar duas pernas
@@ -72,11 +73,24 @@ def ef_efetivo(ef_search: int, k: int) -> int:
     return min(max(ef_search, k), EF_SEARCH_MAXIMO)
 
 
+# **O filtro de P-7 entra dentro da CTE, e isso custa um `JOIN` que a perna sem
+# filtro não paga.** `chunk_embeddings_384` não tem `acordao_id` — ela guarda
+# `chunk_id`, `modelo`, `versao_pipeline` e `com_prefixo`, que é o que o índice
+# parcial da migração 006 precisa e nada além. Filtrar por colegiado ou por data
+# exige, então, dois saltos: embeddings → `acordao_chunks` → `acordaos`. É um
+# fato do esquema, e é o que dá o tamanho real da desnormalização que P-7 põe em
+# suspenso: pôr `data_sessao` em `acordao_chunks` remove o **segundo** salto e
+# não o primeiro.
+#
+# O `{de}` é o `FROM` da CTE porque a junção só existe quando há filtro: sem
+# ela, o `ORDER BY` fica sozinho sobre a tabela de embeddings, que é a condição
+# de o HNSW responder (nota 1 do cabeçalho). Com ela, quem faz o índice
+# continuar devolvendo `k` **depois** do filtro é `hnsw.iterative_scan`.
 SELECT_BUSCA = """
 WITH vizinhos AS (
   SELECT e.chunk_id, e.embedding <=> %(vetor)s::halfvec AS distancia
-    FROM {tabela} e
-   WHERE {predicado}
+    FROM {de}
+   WHERE {predicado}{onde}
    ORDER BY e.embedding <=> %(vetor)s::halfvec
    LIMIT %(k)s
 )
@@ -84,8 +98,17 @@ SELECT c.id, c.acordao_id, c.secao_id, c.secao, c.char_inicio, c.char_fim,
        (1 - v.distancia)::float8 AS escore, {texto}
   FROM vizinhos v
   JOIN acordao_chunks c ON c.id = v.chunk_id
+ WHERE true{fora}
  ORDER BY v.distancia, c.id
 """
+
+# `relaxed_order` é o que P-7 prescreve: o índice continua varrendo até juntar
+# `k` linhas que passem no filtro, em vez de devolver o que sobrou dos primeiros
+# `ef_search` vizinhos. `strict_order` faz o mesmo garantindo a ordem exata e
+# custa mais; `off` é o comportamento anterior ao pgvector 0.8, e está aqui
+# porque é contra ele que se mede o que o modo iterativo compra.
+ITERATIVE_SCAN = "relaxed_order"
+MODOS_ITERATIVOS = ("off", "relaxed_order", "strict_order")
 
 
 @dataclass(frozen=True)
@@ -162,6 +185,14 @@ class Busca:
     # experimento deixou de ser possível. O que resta aqui é "a variante tem
     # menos de `k` vetores" — rodada incompleta, não mistura.
     descartados: int = 0
+    # O recorte aplicado, na resposta e não só no argumento — mesma razão da
+    # perna lexical. Aqui há uma segunda: `descartados` muda de significado com
+    # filtro. Sem filtro ele é "a variante tem menos de k vetores"; com filtro e
+    # `iterative_scan = off` ele é o buraco que P-7 descreve, e o relatório da
+    # etapa 9 precisa saber qual dos dois está lendo.
+    filtros: Filtros | None = None
+    estrategia: str = ESTRATEGIA
+    iterative_scan: str = ""
 
     @property
     def acordaos(self) -> list:
@@ -179,6 +210,40 @@ def vetor_para_texto(vetor: Sequence[float]) -> str:
     return "[" + ",".join(f"{float(v):.6g}" for v in vetor) + "]"
 
 
+def montar(variante: embedding.Variante, vetor: Sequence[float], *, k: int = K,
+           com_texto: bool = False, amarra=None,
+           filtros: Filtros | None = None, estrategia: str = ESTRATEGIA):
+    """A consulta desta perna e os parâmetros dela, sem executar nada. Mesma
+    razão do gêmeo em `busca_lexical`: a etapa 9 explica a consulta que roda, e
+    não uma reconstrução dela."""
+    amarra = amarra if amarra is not None else amarrar(filtros, estrategia, chunk="c")
+    de = f"{variante.tabela} e"
+    if amarra.junta or amarra.onde:
+        de += "\n    JOIN acordao_chunks c ON c.id = e.chunk_id"
+        if amarra.junta:
+            de += f"\n    {amarra.junta}"
+    sql = SELECT_BUSCA.format(
+        de=de, predicado=variante.predicado_em("e"), onde=amarra.onde,
+        fora=amarra.fora, texto="c.texto" if com_texto else "NULL",
+    )
+    return sql, {"vetor": vetor_para_texto(vetor), "k": k, **amarra.params}
+
+
+def preparar(cur, *, ef_search: int, iterative_scan: str = "",
+             exata: bool = False) -> None:
+    """Os três `set_config` locais que a perna vetorial precisa antes da
+    consulta. Ficam numa função porque a medição da etapa 9 tem de rodar o
+    `EXPLAIN` na **mesma sessão e com a mesma configuração** da busca: explicar
+    um plano com `ef_search` diferente do que a busca usa é explicar o plano de
+    outra busca, e o sintoma disso é um relatório coerente e errado."""
+    cur.execute("SELECT set_config('hnsw.ef_search', %s, true)", (str(ef_search),))
+    if iterative_scan:
+        cur.execute("SELECT set_config('hnsw.iterative_scan', %s, true)",
+                    (iterative_scan,))
+    if exata:
+        cur.execute("SELECT set_config('enable_indexscan', 'off', true)")
+
+
 def buscar(
     conn,
     consulta: str | None = None,
@@ -193,6 +258,9 @@ def buscar(
     ef_search: int = EF_SEARCH,
     com_texto: bool = False,
     exata: bool = False,
+    filtros: Filtros | None = None,
+    estrategia: str = ESTRATEGIA,
+    iterative_scan: str | None = None,
 ) -> Busca:
     """Os `k` chunks mais próximos da consulta, pelo cosseno.
 
@@ -207,6 +275,12 @@ def buscar(
     recall@20 que o HNSW custou. Desligar por sessão mede a mesma coisa sem
     derrubar 1,3 GB de índice e reconstruí-lo em seguida. A latência que sai daí
     é a da varredura, e o relatório carimba isso.
+
+    `filtros` põe o recorte de JUR03/JUR04 **dentro** da CTE dos vizinhos, que é
+    o que P-7 exige e o que obriga a junção com `acordao_chunks` ali dentro.
+    `iterative_scan` só é ajustado quando há filtro: sem filtro ele não faz
+    diferença nenhuma e mexer nele seria mudar a linha de base das etapas 6 a 8
+    de graça. O padrão com filtro é `relaxed_order`.
     """
     if variante is None:
         variante = embedding.Variante(
@@ -219,7 +293,27 @@ def buscar(
     modelo = variante.modelo
     dimensao = variante.dimensao
 
-    resultado = Busca(modelo=modelo, ef_search=ef_search, variante=variante.rotulo)
+    amarra = amarrar(filtros, estrategia, chunk="c")
+    # A junção com `acordao_chunks` só entra quando o filtro precisa dela: o
+    # `secao` mora no chunk e os outros seis exigem chegar a `acordaos` por ele.
+    # Sem filtro, a CTE fica exatamente como estava nas etapas 6 a 8 — o que
+    # mantém a linha de base comparável linha a linha.
+    dentro = bool(amarra.junta or amarra.onde)
+    # O modo iterativo só existe se houver filtro **dentro** da CTE: é ali que o
+    # índice tem de continuar varrendo. Com `estrategia="pos"` o filtro está
+    # fora, o `hnsw.iterative_scan` não participa de nada, e carimbá-lo assim
+    # mesmo diria que a medição tinha um parâmetro que ela não tinha. String
+    # vazia é "não se aplica", como o `indice` de `Configuracao` faz com a busca
+    # exata.
+    modo = (iterative_scan or ITERATIVE_SCAN) if (dentro and not exata) else ""
+    if modo and modo not in MODOS_ITERATIVOS:
+        raise ValueError(
+            f"hnsw.iterative_scan não aceita {modo!r} — "
+            f"os modos são {', '.join(MODOS_ITERATIVOS)}"
+        )
+
+    resultado = Busca(modelo=modelo, ef_search=ef_search, variante=variante.rotulo,
+                      filtros=filtros, estrategia=estrategia, iterative_scan=modo)
 
     if vetor is None:
         if embeddador is None:
@@ -237,16 +331,11 @@ def buscar(
     efetivo = ef_efetivo(ef_search, k)
     resultado.ef_search = efetivo
 
-    sql = SELECT_BUSCA.format(
-        tabela=variante.tabela, predicado=variante.predicado_em("e"),
-        texto="c.texto" if com_texto else "NULL",
-    )
+    sql, params = montar(variante, vetor, k=k, com_texto=com_texto, amarra=amarra)
     marca = time.monotonic()
     with conn.cursor() as cur:
-        cur.execute("SELECT set_config('hnsw.ef_search', %s, true)", (str(efetivo),))
-        if exata:
-            cur.execute("SELECT set_config('enable_indexscan', 'off', true)")
-        cur.execute(sql, {"vetor": vetor_para_texto(vetor), "k": k})
+        preparar(cur, ef_search=efetivo, iterative_scan=modo, exata=exata)
+        cur.execute(sql, params)
         linhas = cur.fetchall()
     resultado.segundos = time.monotonic() - marca
 

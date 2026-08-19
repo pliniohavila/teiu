@@ -105,11 +105,35 @@ def test_o_predicado_e_o_mesmo_no_indice_e_na_busca():
 
     variante = embedding.Variante("intfloat/multilingual-e5-small", "c2-a1800-s1")
     do_indice = variante.predicado
-    da_busca = busca_vetorial.SELECT_BUSCA.format(
-        tabela=variante.tabela, predicado=variante.predicado_em("e"), texto="NULL"
-    )
+    # Por `montar`, e não pelo `SELECT_BUSCA` cru: desde a etapa 9 a consulta
+    # tem uma junção condicional e dois lugares de filtro, e formatar o gabarito
+    # à mão aqui conferiria uma string que a busca não executa — que é o mesmo
+    # descuido de duas fontes de verdade que este teste existe para pegar.
+    da_busca, _ = busca_vetorial.montar(variante, [0.0] * variante.dimensao)
     assert all(parte.strip() in da_busca.replace("e.", "")
                for parte in do_indice.split(" AND "))
+
+
+def test_o_predicado_da_variante_sobrevive_ao_filtro():
+    """E continua o mesmo quando a etapa 9 põe uma junção dentro da CTE: é ali
+    que o índice parcial ou é escolhido, ou a perna vetorial passa a varrer."""
+    from datetime import date
+
+    from teiu import busca_vetorial
+    from teiu.filtros import Filtros
+
+    variante = embedding.Variante("intfloat/multilingual-e5-small", "c2-a1800-s1")
+    da_busca, _ = busca_vetorial.montar(
+        variante, [0.0] * variante.dimensao,
+        filtros=Filtros(de=date(2026, 1, 1), colegiado=("Plenário",)),
+    )
+    assert all(parte.strip() in da_busca.replace("e.", "")
+               for parte in variante.predicado.split(" AND "))
+    # A junção entra **dentro** da CTE, antes do ORDER BY — se ela caísse
+    # depois, o LIMIT k veria o conjunto sem filtro (P-7).
+    dentro = da_busca.split("ORDER BY")[0]
+    assert "JOIN acordao_chunks c ON c.id = e.chunk_id" in dentro
+    assert "acordao_id IN (SELECT" in dentro
 
 
 # ---------------------------------------------------------------- interrupção

@@ -844,8 +844,9 @@ inteira vira segundos.
 | Seção | `acordao_chunks.secao` (já desnormalizado) | permite "só o voto" |
 | Tribunal | `acordaos.tribunal` | JUR04 — hoje só 'TCU', mas o filtro existe desde já |
 
-Os índices de `acordaos` para data e colegiado vieram da Fase 0. O que falta medir é a estratégia de
-combinação (P-7), na etapa 9 de §15.
+Os índices de `acordaos` para data e colegiado vieram da Fase 0. A estratégia de combinação (P-7) foi
+medida na etapa 9 e está em [D-036](DECISOES.md#d-036): os filtros entram **dentro** de cada perna, a
+amarração é `acordao_id IN (SELECT ...)`, e a desnormalização proposta em P-7 **não se faz** — ver §18.
 
 Um filtro **sem** consulta textual é caso legítimo e frequente — "tudo do Plenário em março de 2026" — e
 não passa por nenhuma das duas pernas: é `SELECT ... ORDER BY data_sessao DESC` com paginação por keyset
@@ -939,7 +940,9 @@ provar.
 | `./teiu indexar [--modelo M] [--m 16] [--ef-construction 64] [--memoria 2GB] [--refazer]` | cria o índice HNSW com `maintenance_work_mem` elevado |
 | `./teiu buscar "texto" --vetorial [--ef-search N]` | a perna vetorial pela linha de comando (etapa 6) |
 | `./teiu avaliar --so-vetorial [--contra ARQUIVO] [--ef-search N]` | a etapa 6: a perna vetorial sobre o recorte inteiro. `--contra` pareia com a execução gravada da etapa 4 e aplica McNemar sem remedir os 76 minutos dela |
-| `./teiu buscar` ganha `[--de --ate --colegiado --relator --secao]` | os filtros de §9, na etapa 9 |
+| `./teiu buscar "texto" [--de --ate --colegiado --relator --processo --tipo-processo --tribunal --secao] [--estrategia semi\|exists\|junta] [--iterative-scan ...]` | ✅ *etapa 9*: os sete filtros de §9, dentro da perna (P-7). `--estrategia` e `--iterative-scan` existem porque foram medidos, e os padrões são os que a medição escolheu |
+| `./teiu buscar --colegiado Plenário --de 2026-07-01 [--apos AAAA-MM-DD,uuid]` | ✅ *etapa 9*: sem consulta, é a listagem por data de §9, com keyset de verdade — o único caminho da fase em que ele é honesto |
+| `./teiu explicar [--consulta ...] [--sem-vetorial] [--repeticoes 3]` | ✅ *etapa 9*: a matriz de `EXPLAIN ANALYZE` de P-7 em quatro blocos, com relatório e medidas cruas em JSONL. Roda em 1,3 min |
 | `./teiu avaliar --fundir [--ef-search 300,1000,exata] [--razoes ...] [--k-rrf ...]` | a etapa 7: recupera as duas pernas numa passada, grava o **material** da varredura e varre pesos e `k` do RRF sobre as listas recuperadas. Cada valor de `--ef-search` é uma perna vetorial; `exata` acrescenta a busca sem índice, que é o teto do modelo |
 | `./teiu avaliar --varrer ARQUIVO` | revarre um material gravado — outra grade de pesos, outro `k` — sem tocar no banco e sem carregar o modelo |
 | `./teiu avaliar [--modelo M] [--pesos 1,1] [--k 60] [--so-lexical\|--so-vetorial]` | relatório de §11 |
@@ -965,7 +968,8 @@ inevitável:
 | **o `dtype` dos pesos carregados** | que a linha acima está de fato comparando `fp16` com `fp32`. Acrescentado na etapa 5: um teste de igualdade não avisa quando passa a comparar duas coisas idênticas, e se `.half()` deixar de pegar o teste anterior passa com folga sem medir nada |
 | redução de lote por falta de VRAM | o lote cai pela metade até caber, erro que não é de memória sobe intacto, e no mínimo desiste em vez de girar (§5) |
 | contrato da API | forma da resposta e presença de todos os campos da âncora, com o embeddador falso |
-| busca (com banco) | filtro reduz o conjunto; filtro sem consulta funciona; página 2 não repete a 1 |
+| busca (com banco) | filtro reduz o conjunto; filtro sem consulta funciona; página 2 não repete a 1. **A etapa 9 acrescentou quatro**: que as três amarrações devolvem o **mesmo conjunto** — sem isso, comparar o tempo delas seria comparar duas buscas —, que os filtros combinam por conjunção e não por disjunção, que `--secao` não filtra a listagem de acórdãos (responderia "tem algum chunk de VOTO", que todos têm), e que o filtro depois do `LIMIT` devolve a página vazia no menor corpus em que isso aparece |
+| **a leitura do plano** | *etapa 9*: `Actual Total Time` é média por laço e tem de ser multiplicado pelos laços — esquecer isso subestima em 100× um nó dentro de um `Nested Loop`, que é onde `acordaos` cai; a subárvore de `acordaos` não é contada duas vezes; e um índice de **outra** tabela não conta como tempo dela. Este último é regressão de um erro que fazia `acordao_chunks_pkey` pontuar como `acordaos` — o veredito da desnormalização sairia invertido, e sairia com aparência de medição |
 | **a variante do vetor** | *etapa 8*: o nome do índice separa as quatro variantes e cabe nos 63 caracteres do Postgres; versão de chunking estranha morre antes de virar predicado; e o predicado do índice é **a mesma string** que a busca usa — se divergirem, perde-se 1,3 GB de índice em silêncio, e o sintoma é "a perna vetorial ficou lenta", não um erro |
 | **o alvo do chunk** | *etapa 8*: o teto entra no rótulo da versão quando muda e fica mudo quando não; alvo menor produz mais chunks e nenhum passa do teto; a simulação mede o texto **com** prefixo, que é o que vai ao modelo |
 | **comparar dois braços** | *etapa 8*: um material gravado volta como rodadas marcadas `de_arquivo`; a perna vetorial de um material anterior à etapa 8 herda a variante do `meta` em vez de virar branco; e o que não viu as mesmas consultas na mesma ordem **não entra** na tabela |
@@ -1119,7 +1123,7 @@ Dez etapas. A ordem continua sendo **o que se mede sem embedding vem antes** —
 | 6 | ✅ Embedding e índice, 384 dim, corpus inteiro | **1 h 21 min de embedding e 3 min de índice; a perna vetorial sozinha dá MRR 0,233 contra 0,137 da régua, e 0,263 sem índice — §18** |
 | 7 | ✅ Fusão + varredura de pesos, `k` e `ef_search` | **a fusão bate as duas pernas e o teto do modelo: MRR 0,296 contra 0,257 da melhor perna e 0,137 da régua; a varredura de pesos não achou o que ajustar, e `ef_search` 1000 recupera 4,1 dos 5,7 pontos que o índice custava — §18** |
 | 8 | ✅ Repetir 6 e 7 com 768 dim, com um alvo de chunk menor e sem prefixo | **os três braços perdem ou empatam com a configuração que a fase já tinha: 768 dim perde (z = −4,1), sem prefixo perde (z = −5,2), alvo 1.200 empata cobrando 1,67× de tudo. O que mudou foi o `k` do RRF, de 60 para 200 — §18** |
-| 9 | Filtros + `EXPLAIN ANALYZE` das combinações (P-7) | plano do Postgres conferido; decisão sobre desnormalizar |
+| 9 | ✅ Filtros + `EXPLAIN ANALYZE` das combinações (P-7) | **as três amarrações empatam, o planner larga os índices sozinho quando o filtro é estreito, e a desnormalização não se paga: o join custa 3,6% do plano e 5,1% do par de mesma seletividade. O achado foi outro — `iterative_scan = off` devolve 2 dos 20 vizinhos no cenário certo — §18** |
 | 10 | API + paginação + avaliação final | o número da entrega |
 
 A **etapa 4 continua sendo o marco que mais importa**, e por um motivo que a GPU não mudou: existe um
@@ -1956,3 +1960,180 @@ Tudo em `k` 200, sobre as mesmas 2.423 teses, cada braço pareado com a linha de
 **Nenhum dos três braços bate a configuração que a fase já tinha.** Dois perdem com significância e um
 empata cobrando 1,67× de tudo. O que mudou de verdade na configuração da fase foi um número que não estava
 sendo procurado: o `k` do RRF, de 60 para 200.
+
+**O que sobrou no banco saiu em 19/08, e é o estado que a etapa 9 mede.** Os três braços deixaram 18,7 GB
+de tabela e índice — quatro índices HNSW onde a configuração adotada usa um. Descartá-los devolveu o banco
+a **9.568 MB**: `chunk_embeddings_384` de 8.957 para 2.446 MB, `acordao_chunks` de 13 GB para 5.896 MB, e
+os índices de 7.146 MB para os 1.331 MB do único que serve. O `DELETE` dos 2.038.602 chunks do alvo 1.200
+arrastou os 2.009.851 vetores em cascata pela chave estrangeira composta da migração 006 — que é a
+migração fazendo, na limpeza, o mesmo trabalho que fazia na escrita. O `VACUUM FULL` custou 10 min 49 s.
+
+**A reprodutibilidade não dependia do banco, e isso foi verificado com os dados ainda lá e de novo depois.**
+Revarrer `fase2-fusao-20260818-1851.jsonl` sem um único vetor de 768 dimensões no banco devolve MRR 0,278,
+nDCG@10 0,307 e recall@20 de 50,7% — a linha A da tabela acima — em 4,3 s. É para isso que o material da
+etapa 7 existe: **o experimento perdedor pode ser apagado sem apagar o que ele mediu.**
+
+---
+
+
+### Etapa 9 — Filtros e o plano do Postgres (P-7) ✅ *19/08/2026*
+
+Decisão em [D-036](DECISOES.md#d-036). Relatório em `relatorios/fase2-filtros-20260819-1818.txt`, medidas
+cruas no `.jsonl` ao lado, e `./teiu explicar` refaz tudo em **1,3 min** — o que permitiu rodar a matriz
+quatro vezes, e é por isso que esta seção sabe quanto dela é ruído.
+
+P-7 fechava com três frases em suspenso. A etapa é a medição das três, em quatro blocos que fixam tudo menos
+um eixo cada — 189 combinações misturadas não responderiam nenhuma delas.
+
+**A escada de seletividade, medida.** O denominador que importa é *chunks*, não acórdãos: as duas pernas
+varrem chunks, e um filtro que deixa 13,1% dos acórdãos deixa **37,3%** dos chunks, porque os acórdãos que
+ele deixa são os grandes.
+
+| cenário | acórdãos | | chunks | |
+|---|---:|---:|---:|---:|
+| um processo | 13 | 0,0% | 442 | 0,0% |
+| colegiado num mês | 98 | 0,1% | 3.179 | 0,3% |
+| relator num ano | 1.110 | 1,1% | 20.426 | 1,7% |
+| **colegiado num ano** | 2.121 | 2,1% | 74.058 | **6,0%** |
+| um colegiado inteiro | 13.434 | 13,1% | 456.166 | **37,3%** |
+| dois anos | 29.642 | 29,0% | 407.064 | 33,2% |
+| só a seção VOTO | — | — | 219.786 | 17,9% |
+| datas equivalentes (≥ 2025-10-01) | 14.414 | 14,1% | 219.001 | **17,9%** |
+
+#### Bloco A — as três amarrações empatam, e o planner larga os índices sozinho
+
+Mediana em ms sobre três consultas fixas.
+
+| cenário | lex `semi` | `exists` | `junta` | vet `semi` | `exists` | `junta` |
+|---|---:|---:|---:|---:|---:|---:|
+| um processo | 6,0 | 6,2 | 5,9 | 2,5 | 2,2 | 2,0 |
+| colegiado num mês | 39,7 | 41,3 | 41,4 | 64,8 | 48,1 | 46,3 |
+| relator num ano | 26,3 | 24,2 | 24,2 | 58,2 | 62,0 | 54,9 |
+| colegiado num ano | 10,5 | 9,7 | 10,3 | 7,3 | 7,5 | 7,0 |
+| um colegiado inteiro | 26,7 | 26,0 | 25,9 | 2,7 | 2,6 | 2,6 |
+| dois anos | 28,5 | 29,8 | 27,5 | 2,8 | 2,7 | 2,9 |
+| datas equivalentes | 24,6 | 24,6 | 25,8 | 2,9 | 3,0 | 3,3 |
+| **sem filtro (a régua)** | **26,6** | | | **2,3** | | |
+
+**Nenhuma das três ganha, e isso não é leitura a olho: a maior diferença entre colunas é menor que o piso de
+ruído que a própria rodada mede** (ver abaixo). O Postgres normaliza `IN` e `EXISTS` para a mesma
+semi-junção. Fica `semi`, que é a que P-7 escreveu; as outras duas continuam no código porque foi medindo as
+três que se soube que a escolha não importa — apagá-las devolveria a pergunta ao estado de suposição.
+
+**A segunda frase de P-7 se cumpre sem que ninguém a programe.** Em "um processo" o planner larga o GIN e
+entra por `acordaos_processo_idx` cruzado com `chunks_acordao_idx`; na perna vetorial larga o **HNSW** e
+varre os 442 vetores por chave primária. Em "colegiado num mês" faz o mesmo. *"O caminho mais rápido é
+ignorar os dois índices e varrer os chunks daquele conjunto"* é uma decisão que o planner toma com as
+estatísticas que já tem — não há `enable_*` a forçar nem dica a dar.
+
+#### Bloco B — o erro de P-7 tem tamanho, e o tamanho é a página vazia
+
+Filtrar depois do `LIMIT 20`. A coluna que importa não é o tempo, é quantos dos 20 sobram (pior caso entre
+as três consultas):
+
+| cenário | % acórdãos | lex dentro | lex depois | vet dentro | vet depois |
+|---|---:|---:|---:|---:|---:|
+| relator num ano | 1,1% | 20 | **0** | 20 | **0** |
+| colegiado num ano | 2,1% | 20 | **1** | 20 | **0** |
+| um colegiado inteiro | 13,1% | 20 | 10 | 20 | 5 |
+| dois anos | 29,0% | 20 | 3 | 20 | 3 |
+| datas equivalentes | 14,1% | 20 | 2 | 20 | 2 |
+
+**Perde resultado em todas as consultas de todos os cenários com junção** — e perde mais quanto mais
+estreito o filtro, que é exatamente a inversão que o usuário nota: quanto mais específico o pedido, mais
+vazia a resposta. Não é degradação de ranking, é ausência.
+
+#### Bloco C — o achado que não estava sendo procurado
+
+`hnsw.iterative_scan`, mediana em ms e quantos dos 20 vizinhos o índice entregou **já filtrados**:
+
+| cenário | `off` ms | `off` n | `relaxed` ms | n | `strict` ms | n |
+|---|---:|---:|---:|---:|---:|---:|
+| um processo | 1,5 | 20 | 1,6 | 20 | 1,4 | 20 |
+| colegiado num mês | 45,1 | 20 | 45,6 | 20 | 44,4 | 20 |
+| relator num ano | 164,1 | 20 | 167,5 | 20 | 162,6 | 20 |
+| **colegiado num ano** | 3,0 | **2** | 6,6 | **20** | 9,1 | 20 |
+| um colegiado inteiro | 2,0 | 20 | 2,3 | 20 | 2,4 | 20 |
+| dois anos | 2,1 | 20 | 2,0 | 20 | 2,0 | 20 |
+| datas equivalentes | 2,8 | **17** | 3,9 | **20** | 2,3 | 20 |
+
+**"Colegiado num ano" justifica `relaxed_order` sozinho: 2 dos 20.** É o ponto em que o HNSW **ainda é
+usado** e o filtro **já morde** — 2,1% dos acórdãos, 6,0% dos chunks. Os degraus vizinhos não o mostram: em
+"colegiado num mês" o planner já largou o índice, e em "um colegiado inteiro" o filtro é largo demais para
+atrapalhar. `relaxed_order` cobra 2,2× o tempo (6,6 ms contra 3,0 ms) para entregar dez vezes mais vizinhos.
+`strict_order` entrega o mesmo e cobra mais.
+
+> **Esse cenário não estava na primeira escada.** A primeira rodada tinha seis degraus, nenhum nessa faixa,
+> e `off` aparecia perdendo em um caso só e por três vizinhos — um detalhe. A escada ganhou o degrau e o
+> detalhe virou o único número do bloco C que decide alguma coisa. É o mesmo modo de falha que a etapa 8
+> encontrou com o `k` do RRF: ótimo local no eixo que ficou fixo.
+
+#### Aferição do ruído — e por que ela mudou o veredito do bloco D
+
+O bloco A com `semi` e o bloco C com `relaxed_order` são **a mesma consulta com a mesma configuração**,
+medidas em momentos diferentes da rodada. Comparar as duas não custa medição nenhuma:
+
+| cenário | bloco A | bloco C | razão | blocos A | blocos C |
+|---|---:|---:|---:|---:|---:|
+| um processo | 2,5 | 1,6 | 1,6× | 6.024 | 6.024 |
+| **relator num ano** | 58,2 | 167,5 | **2,9×** | 52.374 | 52.374 |
+| colegiado num mês | 64,8 | 45,6 | 1,4× | 85.191 | 85.191 |
+| colegiado num ano | 7,3 | 6,6 | 1,1× | 21.527 | 21.527 |
+| um colegiado inteiro | 2,7 | 2,3 | 1,2× | 7.259 | 7.259 |
+| dois anos | 2,8 | 2,0 | 1,4× | 7.288 | 7.288 |
+| datas equivalentes | 2,9 | 3,9 | 1,4× | 9.174 | 9.174 |
+
+**As contagens de bloco batem na unidade, e o tempo varia até 2,9×.** O trabalho é idêntico; o que muda é
+quanto dele estava em `shared_buffers`. Não é uma ressalva de rodapé: é o número que diz o que esta matriz
+consegue distinguir, e é o que sustenta "as três amarrações empatam" como conclusão em vez de impressão.
+
+#### Bloco D — a desnormalização não se paga
+
+`secao` já está desnormalizado em `acordao_chunks` desde a Fase 1 — filtrar por ele é **exatamente** a
+consulta que os outros seis filtros teriam se a desnormalização fosse feita. Pareado com um filtro de data
+da **mesma fatia de chunks** (17,9% dos dois lados), a diferença é o preço do join.
+
+| cenário | perna | % chunks | quente | frio | junta? |
+|---|---|---:|---:|---:|---|
+| só a seção VOTO | lexical | 17,9% | **21,3 ms** | 32,3 ms | não |
+| datas equivalentes | lexical | 17,9% | **25,1 ms** | 33,5 ms | sim |
+| só a seção VOTO | vetorial | 17,9% | 3,0 ms | 8,8 ms | não |
+| datas equivalentes | vetorial | 17,9% | 2,9 ms | 10,8 ms | sim |
+
+Duas contas, e **elas não têm o mesmo valor probatório** — o que foi a descoberta metodológica da etapa:
+
+| conta | valor | estável entre rodadas? |
+|---|---|---|
+| **por dentro do plano** — a subárvore de `acordaos` sobre o tempo mediano | **4,2%** | **sim: 3,6% · 4,3% · 4,2%** em três rodadas |
+| pelo par de mesma seletividade | 7,5% | **não: 5,1% · 18,9% · 7,5%** |
+
+A fatia do plano é uma razão **dentro de uma única execução**, em que numerador e denominador viveram o
+mesmo estado de cache. A diferença do par é a subtração de **duas medidas de tempo**, e carrega o ruído de
+residência inteiro — ela chegou a 18,9%, encostando no gatilho de 20%, numa rodada em que a fatia do plano
+dizia 4,3%. **O veredito passou a exigir que a diferença do par esteja acima do piso de ruído medido**; como
+ela não está, quem decide é o plano.
+
+**Não se desnormaliza.** Reescrever 5.897 MB de `acordao_chunks` para comprar ~4% de uma consulta de 25 ms —
+e de quebra alargar a linha que já não cabe nos 128 MB de `shared_buffers`, que é a variável que esta etapa
+mostrou dominar tudo — é otimização que não se paga. A reserva de P-7 continua reserva, agora com número em
+vez de suspeita, na mesma disciplina de [D-016](DECISOES.md).
+
+E há um agravante que P-7 não tinha visto: **`chunk_embeddings_384` não tem `acordao_id`**. A perna vetorial
+paga dois saltos (embeddings → chunks → acórdãos) onde a lexical paga um, e desnormalizar para
+`acordao_chunks` removeria só o segundo. A reserva resolveria menos do que a frase dela sugere, mesmo se a
+medição tivesse pedido.
+
+#### O que a etapa 9 deixa anotado
+
+**Os dois piores casos da perna vetorial são "relator num ano" (~60–167 ms) e "colegiado num mês"
+(~45–65 ms), contra 2,3 ms sem filtro.** São as duas faixas ruins pelo mesmo motivo por lados opostos: o
+filtro não é seletivo o bastante para o planner largar o HNSW, nem largo o bastante para o índice não ter de
+varrer muito. Estão dentro do orçamento de 300 ms de P-5 e são o primeiro lugar a olhar se o p95 da etapa 10
+decepcionar.
+
+**A diferença entre frio e quente continua sendo o maior número deste banco.** Uma mesma consulta lexical
+mede 3.282 ms fria e 163 ms quente; a aferição acima mostra 2,9× entre duas medidas *quentes* da mesma
+coisa. Com `shared_buffers` de 128 MB contra 5.897 MB de `acordao_chunks` mais 1.331 MB de índice, medir só o
+quente descreveria um sistema com o corpus em RAM, que não é este — e é por isso que as duas colunas ficam.
+É o gatilho da 1ª alavanca de §14.1, e ele continua não disparado: o que esta etapa mede é latência de
+filtro, não de cache.

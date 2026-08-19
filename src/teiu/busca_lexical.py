@@ -51,6 +51,7 @@ from datetime import datetime
 from typing import Iterable, Iterator, Sequence
 
 from . import chunking, config, metricas
+from .filtros import ESTRATEGIA, Amarracao, Filtros, amarrar
 
 # Acima deste df um lexema é comum demais para servir de âncora. P-5 propôs 5%
 # (~61 mil chunks), que basta para eliminar os lexemas universais do prefixo;
@@ -102,12 +103,18 @@ SELECT u.lexeme, coalesce(d.ndoc, 0)
 # O desempate por `id` mantém a lista estável entre execuções: os escores de
 # `ts_rank_cd` empatam muito (0,9 aparece dezenas de vezes), e sem desempate
 # duas rodadas do mesmo teto trocariam de resultado por conta própria.
+#
+# `{junta}` e `{onde}` são os filtros de P-7, e o lugar deles é **dentro** da CTE
+# `candidatos`: filtrar depois do `LIMIT %(k)s` devolve as sobras dos vinte
+# primeiros sem filtro, que é a página vazia que P-7 existe para evitar.
+# `{fora}` é justamente esse lugar errado, e só a medição da etapa 9 o usa.
 SELECT_BUSCA = """
 WITH candidatos AS MATERIALIZED (
   SELECT c.id, c.tsv
     FROM acordao_chunks c
+   {junta}
    WHERE c.versao_pipeline = %(versao)s
-     AND c.tsv @@ %(consulta)s::tsquery
+     AND c.tsv @@ %(consulta)s::tsquery{onde}
    LIMIT %(teto)s
 ), ranqueados AS (
   SELECT id,
@@ -121,6 +128,7 @@ SELECT r.id, c.acordao_id, c.secao_id, c.secao, c.char_inicio, c.char_fim,
        r.escore, r.candidatos, {texto}
   FROM ranqueados r
   JOIN acordao_chunks c ON c.id = r.id
+ WHERE true{fora}
  ORDER BY r.escore DESC, r.id
 """
 
@@ -282,6 +290,12 @@ class Busca:
     teto: int | None = None
     segundos: float = 0.0
     tentativas: int = 0
+    # Que filtro foi aplicado, e por qual amarração (P-7, etapa 9). Fica na
+    # resposta e não só no argumento porque a API da etapa 10 tem de poder
+    # declarar o recorte que devolveu: "vazio" com filtro e "vazio" sem filtro
+    # são diagnósticos diferentes para quem lê.
+    filtros: Filtros | None = None
+    estrategia: str = ESTRATEGIA
 
     @property
     def no_teto(self) -> bool:
@@ -329,6 +343,26 @@ def lexemas_da_consulta(conn, consulta: str, versao: str) -> list[Termo]:
         return [Termo(lexema, ndoc) for lexema, ndoc in cur.fetchall()]
 
 
+def montar(versao: str, tsquery: str, *, teto: int | None = TETO, k: int = K,
+           com_texto: bool = False, amarra: Amarracao | None = None,
+           filtros: Filtros | None = None, estrategia: str = ESTRATEGIA):
+    """A consulta desta perna e os parâmetros dela, sem executar nada.
+
+    Existe para que a medição da etapa 9 rode `EXPLAIN` **sobre a mesma string**
+    que a busca executa. Montar a consulta uma segunda vez dentro do módulo de
+    medição seria medir uma consulta parecida — e o dia em que as duas
+    divergissem, o relatório continuaria saindo, com o plano de uma consulta que
+    ninguém roda.
+    """
+    amarra = amarra if amarra is not None else amarrar(filtros, estrategia)
+    sql = SELECT_BUSCA.format(
+        texto="c.texto" if com_texto else "NULL",
+        junta=amarra.junta, onde=amarra.onde, fora=amarra.fora,
+    )
+    return sql, {"versao": versao, "consulta": tsquery, "teto": teto, "k": k,
+                 **amarra.params}
+
+
 def buscar(
     conn,
     consulta: str | None = None,
@@ -341,6 +375,8 @@ def buscar(
     quantos_termos: int = TERMOS,
     com_texto: bool = False,
     total_chunks: int | None = None,
+    filtros: Filtros | None = None,
+    estrategia: str = ESTRATEGIA,
 ) -> Busca:
     """A perna lexical inteira: seleciona termos, monta o `tsquery`, ranqueia.
 
@@ -350,9 +386,21 @@ def buscar(
 
     `total_chunks` é aceito de fora porque a sondagem faz centenas de buscas
     seguidas e o número não muda entre elas.
+
+    `filtros` entra **dentro** da CTE de candidatos (P-7): o `tsvector` e o
+    recorte de acórdãos são resolvidos na mesma passada, e o `LIMIT k` já vê o
+    conjunto filtrado. `estrategia` escolhe como a restrição se prende ao chunk
+    — é o eixo que a etapa 9 mede, e fora dela ninguém precisa mexer nele.
+
+    Um efeito colateral que vale enunciar: com filtro, a **reintrodução de
+    termos** de P-5 passa a disparar mais. Ela existe para o caso de a seleção
+    por raridade não casar nada, e um recorte estreito é uma segunda forma de
+    não casar nada — as tentativas caem para termos mais comuns até achar algo
+    *dentro do recorte*, que é o comportamento certo e não uma degradação.
     """
     versao = versao or chunking.versao()
-    resultado = Busca(teto=teto)
+    resultado = Busca(teto=teto, filtros=filtros, estrategia=estrategia)
+    amarra = amarrar(filtros, estrategia)
 
     if lexemas is not None:
         resultado.selecao = Selecao(escolhidos=[Termo(l, 0) for l in lexemas])
@@ -362,14 +410,16 @@ def buscar(
         termos = lexemas_da_consulta(conn, consulta or "", versao)
         resultado.selecao = selecionar(termos, total_chunks, limiar, quantos_termos)
 
-    sql = SELECT_BUSCA.format(texto="c.texto" if com_texto else "NULL")
     for termos_da_vez in tentativas(resultado.selecao):
         resultado.tentativas += 1
         resultado.tsquery = montar_tsquery(termos_da_vez)
+        sql, params = montar(
+            versao, resultado.tsquery, teto=teto, k=k, com_texto=com_texto,
+            amarra=amarra,
+        )
         inicio = time.monotonic()
         with conn.cursor() as cur:
-            cur.execute(sql, {"versao": versao, "consulta": resultado.tsquery,
-                              "teto": teto, "k": k})
+            cur.execute(sql, params)
             linhas = cur.fetchall()
         resultado.segundos += time.monotonic() - inicio
         if linhas:

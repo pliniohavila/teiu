@@ -1115,3 +1115,92 @@ sobre elas não exige remedi-las.
 A pendência dos **40,3% de chunks truncados sai de circulação**: ela existia como argumento para medir um
 alvo menor, e o alvo menor foi medido. O que fica no lugar é mais forte — a truncagem foi para 1,4% e o
 recall de acórdão não se mexeu.
+
+---
+
+## D-036 — 2026-08-19 18:10 — O filtro entra dentro de cada perna; `relaxed_order` fica, a desnormalização não · vigente
+
+Implementa **P-7** de [plano-fase-2.md](plano-fase-2.md) (etapa 9 da Fase 2), e responde as três frases que
+P-7 deixou explicitamente em suspenso. Os números estão em [§18](plano-fase-2.md#18-resultados-por-etapa) e
+no relatório `relatorios/fase2-filtros-20260819-1818.txt`, com as medidas cruas no `.jsonl` ao lado.
+
+**Contexto.** Os sete filtros de §9 — data, colegiado, relator, processo, tipo de processo, tribunal e
+seção — precisavam de um lugar dentro da busca. P-7 já tinha decidido o *princípio* (filtrar dentro de cada
+perna, nunca sobre o resultado fundido) e deixado três perguntas para a medição: qual amarração o planner
+prefere, quando ignorar os índices compensa, e se vale desnormalizar `data_sessao` e `colegiado` para
+`acordao_chunks`.
+
+**Decisão, em quatro partes.**
+
+1. **Os filtros moram num módulo só** — [`filtros.py`](../src/teiu/filtros.py) —, e as duas pernas, a
+   listagem sem consulta e a API da etapa 10 leem dali. `busca_lexical.buscar` e `busca_vetorial.buscar`
+   ganharam `filtros=` e o põem **dentro** da CTE que tem o `LIMIT k`.
+2. **A amarração padrão é `semi`** (`acordao_id IN (SELECT ...)`), que é o que P-7 escreve. `exists` e
+   `junta` continuam montáveis e medidas — as três empatam dentro do ruído.
+3. **`hnsw.iterative_scan = 'relaxed_order'` fica**, e só é ligado quando há filtro **dentro** da CTE.
+4. **A desnormalização não se faz.** A reserva de P-7 continua reserva, agora com número em vez de
+   suspeita.
+
+**Por quê — as três perguntas, respondidas.**
+
+*Qual amarração.* Nenhuma. Sobre sete cenários e três consultas, a maior diferença entre `semi`, `exists` e
+`junta` é **menor que o piso de ruído que a própria rodada mede** (ver abaixo) — o Postgres normaliza as
+três para a mesma semi-junção. Fica `semi` por ser a que P-7 escreveu, e as outras duas ficam no código
+porque foi medindo as três que se soube que a escolha não importa; apagá-las transformaria um fato medido
+numa suposição.
+
+*Quando ignorar os índices compensa.* **O planner decide sozinho, e decide certo.** Em "um processo" (13
+acórdãos, 442 chunks) ele larga o GIN e entra por `acordaos_processo_idx` cruzando com `chunks_acordao_idx`;
+na perna vetorial ele larga o **HNSW** e varre os 442 vetores por chave primária. É literalmente a frase de
+P-7 — "o caminho mais rápido é ignorar os dois índices e varrer os chunks daquele conjunto" — acontecendo
+sem que ninguém a programe. Não há `enable_*` a forçar nem dica a dar.
+
+*Se vale desnormalizar.* **Não.** Por dentro do plano, a subárvore de `acordaos` responde por **4,2%** do
+tempo mediano das consultas com junção (48 medidas) — e esse número é **estável entre rodadas**: 3,6%, 4,3%
+e 4,2% em três execuções do comando. O gatilho declarado era 20%. Reescrever 5.897 MB de `acordao_chunks`
+para comprar ~4% de uma consulta de 25 ms, e ainda alargar a linha que já não cabe nos 128 MB de
+`shared_buffers`, é otimização que não se paga.
+
+**O primeiro achado que não estava sendo procurado: `iterative_scan` não é detalhe de configuração.** Em
+"colegiado num ano" — Plenário em 2026, 2,1% dos acórdãos, o ponto em que o HNSW **ainda é usado** e o
+filtro **já morde** — o índice com `iterative_scan = off` devolve **2 dos 20** vizinhos pedidos.
+`relaxed_order` devolve 20, e cobra 6,6 ms contra 3,0 ms. É o cenário que faz a diferença entre uma busca
+filtrada e uma página quase vazia, e ele não estava na primeira escada: os degraus vizinhos ("colegiado num
+mês" e "um colegiado inteiro") não o mostram, porque num o planner larga o índice e no outro o filtro é
+largo demais para atrapalhar.
+
+**O segundo, e ele mudou como o veredito é apurado: nem toda conta desta matriz tem o mesmo valor
+probatório.** O bloco A com `semi` e o bloco C com `relaxed_order` são a **mesma consulta com a mesma
+configuração**, medidas em momentos diferentes da rodada; comparar as duas mede o piso de ruído de graça. O
+resultado é que as contagens de blocos batem **na unidade** (52.374 contra 52.374) enquanto o tempo varia
+até **2,9×**: o trabalho é idêntico, o que muda é quanto dele estava em `shared_buffers`. Por isso a segunda
+conta do bloco D — a diferença entre o par de mesma seletividade — **não decide**: ela é a subtração de duas
+medidas de tempo e oscilou 5,1%, 18,9% e 7,5% em três rodadas, encostando no gatilho de 20% numa delas. A
+fatia do plano é uma razão *dentro de uma execução só*, em que numerador e denominador viveram o mesmo
+estado de cache, e é ela que sustenta a decisão. `veredito_desnormalizar` passou a exigir que a diferença do
+par esteja **acima do piso de ruído medido** antes de contar — sem isso, o mesmo comando trocaria de lado
+entre duas execuções.
+
+**E o erro de P-7 tem tamanho medido.** Filtrar depois do `LIMIT 20`, que é o que P-7 proíbe, perde
+resultado em **todas** as consultas de **todos** os cenários com junção: "um colegiado inteiro" (13,1% dos
+acórdãos, o filtro mais largo da escada) devolve 10 de 20 na lexical e 5 de 20 na vetorial; "colegiado num
+ano" devolve 1 e 0. Não é degradação de qualidade, é a página vazia.
+
+**Descartado no caminho.** *Desnormalizar para `chunk_embeddings_384`* em vez de para `acordao_chunks`: a
+tabela de embeddings **não tem `acordao_id`**, e por isso a perna vetorial paga dois saltos (embeddings →
+chunks → acórdãos) onde a lexical paga um. Desnormalizar para `acordao_chunks`, que é o que P-7 propõe,
+removeria só o segundo salto e não o primeiro — ou seja, resolveria menos do que a frase de P-7 sugere,
+mesmo se a medição tivesse pedido. Fica registrado porque é o que reduz ainda mais o apelo da reserva.
+
+**Consequência.** `./teiu buscar` ganhou os sete filtros e, **sem consulta**, vira a listagem por data com
+paginação por keyset de verdade — o único caminho da fase em que ela é honesta, porque a ordem por
+`data_sessao` é estável sobre o corpus inteiro e o escore de RRF não é ([P-10](plano-fase-2.md)). `./teiu
+explicar` é o comando que refaz esta medição inteira em **1,3 min** — barato o bastante para ter rodado
+quatro vezes, que é como o ruído apareceu. Os 245 testes passam (24 novos) e as 17 invariantes continuam
+passando.
+
+Duas latências ficam anotadas como pendência e não como decisão: **"relator num ano" (~60–167 ms) e
+"colegiado num mês" (~45–65 ms) na perna vetorial**, contra 2,3 ms sem filtro. São as duas faixas ruins pelo
+mesmo motivo por lados opostos — o filtro não é seletivo o bastante para o planner largar o HNSW, nem largo
+o bastante para o índice não ter de varrer muito. Estão dentro do orçamento de 300 ms de P-5, e são o
+primeiro lugar a olhar se o p95 da etapa 10 decepcionar.

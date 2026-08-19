@@ -55,7 +55,9 @@ Os demais comandos:
 | `./teiu avaliacao gold` | só a localização do trecho de ouro de cada tese ([D-029](docs/DECISOES.md)) |
 | `./teiu avaliacao teto` | mede como limitar os candidatos da perna lexical ([D-030](docs/DECISOES.md)) |
 | `./teiu lexemas [--recalcular]` | frequência de documento por lexema, que alimenta a seleção de termos |
-| `./teiu buscar "texto" [--vetorial]` | busca pela linha de comando, uma perna de cada vez — sem fusão e sem filtros, ainda |
+| `./teiu buscar "texto" [--vetorial] [--de --ate --colegiado --relator --processo --tipo-processo --tribunal --secao]` | busca pela linha de comando, uma perna de cada vez — os filtros de JUR03/JUR04 entram **dentro** da perna ([D-036](docs/DECISOES.md)); ainda sem fusão |
+| `./teiu buscar --colegiado Plenário --de 2026-07-01 [--apos DATA,uuid]` | sem consulta: lista os acórdãos do recorte por data, com paginação por keyset |
+| `./teiu explicar` | `EXPLAIN ANALYZE` das combinações de filtro — qual amarração o planner prefere, o que o `iterative_scan` compra, e se vale desnormalizar ([D-036](docs/DECISOES.md)) |
 | `./teiu avaliar --so-lexical` | recall e MRR contra as 2.423 teses do gabarito, com relatório carimbado — a régua da Fase 2 ([D-031](docs/DECISOES.md)) |
 | `./teiu embedding aferir` | mede o serviço de embedding nesta máquina: velocidade, tokenização e `fp16` × `fp32` ([D-032](docs/DECISOES.md)) — precisa do `requirements-ml.txt` |
 | `./teiu embeddar` | embedda o corpus e grava os vetores; retomável, e o `Ctrl-C` termina o lote corrente |

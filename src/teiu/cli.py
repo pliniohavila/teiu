@@ -17,6 +17,8 @@
   python -m teiu embedding aferir       # o serviço de embedding (P-2, P-11)
   python -m teiu embeddar               # o corpus vira vetor (etapa 6)
   python -m teiu indexar                # o índice HNSW sobre os vetores
+  python -m teiu buscar "texto" --colegiado Plenário --de 2026-01-01
+  python -m teiu explicar               # o plano do Postgres com filtro (etapa 9)
 """
 
 from __future__ import annotations
@@ -27,7 +29,7 @@ from datetime import date, datetime
 from pathlib import Path
 
 from . import (atualizacao, avaliacao, avaliar, busca_lexical, busca_vetorial,
-               fusao,
+               explicacao, filtros as mod_filtros, fusao,
                chunking, config, db, download, embeddar, embedding, gold,
                indexacao, ingestao, manifesto, medicao, metricas,
                verificacao)
@@ -134,6 +136,40 @@ def _chunkar(args, ano: int | None = None, silencioso: bool = False) -> indexaca
             if not silencioso:
                 print(f"    {df.lexemas:,} lexemas em {df.segundos:,.0f}s")
     return resultado
+
+
+def _filtros_de(args) -> mod_filtros.Filtros:
+    """Os filtros de §9 vindos da linha de comando, num lugar só.
+
+    Um lugar só porque `buscar` e `explicar` os leem, e a API da etapa 10 vai ler
+    os mesmos sete de uma query string — três leituras do mesmo recorte é como
+    duas delas concordam e a terceira devolve outra coisa."""
+    return mod_filtros.Filtros(
+        de=getattr(args, "de", None),
+        ate=getattr(args, "ate", None),
+        colegiado=getattr(args, "colegiado", None),
+        relator=getattr(args, "relator", None),
+        processo=getattr(args, "processo", None),
+        tipo_processo=getattr(args, "tipo_processo", None),
+        tribunal=getattr(args, "tribunal", None),
+        secao=getattr(args, "secao", None),
+    )
+
+
+def _opcoes_de_filtro(p) -> None:
+    """Os sete filtros de §9 — JUR02, JUR03 e JUR04 — como opções."""
+    p.add_argument("--de", type=date.fromisoformat, metavar="AAAA-MM-DD",
+                   help="data de sessão a partir de (inclusive) — JUR03")
+    p.add_argument("--ate", type=date.fromisoformat, metavar="AAAA-MM-DD",
+                   help="data de sessão até (inclusive) — JUR03")
+    p.add_argument("--colegiado", nargs="+", metavar="NOME",
+                   help="Plenário, Primeira Câmara, Segunda Câmara — JUR04")
+    p.add_argument("--relator", help="trecho do nome; casa por trigram — JUR02")
+    p.add_argument("--processo", help="número do processo, exato — JUR02")
+    p.add_argument("--tipo-processo", nargs="+", metavar="TIPO", help="JUR04")
+    p.add_argument("--tribunal", help="JUR04 — hoje só 'TCU', e o filtro já existe")
+    p.add_argument("--secao", nargs="+", metavar="SECAO",
+                   help="VOTO, RELATORIO, ACORDAO… — resolve no chunk, sem junção")
 
 
 def _salvar_relatorio(texto: str, nome: str):
@@ -591,11 +627,16 @@ def cmd_buscar_vetorial(args) -> int:
         busca = busca_vetorial.buscar(
             conn, args.consulta, embeddador=embeddador, variante=variante,
             k=args.k, ef_search=args.ef_search, com_texto=True,
+            filtros=_filtros_de(args), estrategia=args.estrategia,
+            iterative_scan=args.iterative_scan,
         )
         acordaos = _acordaos_de(conn, busca.trechos)
 
     print(f"{variante.rotulo} · {vetores:,} vetores · "
-          f"índice {indice or 'AUSENTE'} · ef_search {busca.ef_search}")
+          f"índice {indice or 'AUSENTE'} · ef_search {busca.ef_search}"
+          + (f" · iterative_scan {busca.iterative_scan}" if busca.iterative_scan else ""))
+    if busca.filtros and not busca.filtros.vazio:
+        print(f"filtro: {busca.filtros.descricao}  (amarração {busca.estrategia})")
     print(f"\n{len(busca.trechos)} trechos de {len(busca.acordaos)} acórdãos "
           f"em {busca.segundos:,.3f}s de banco "
           f"(+ {busca.segundos_embedding * 1000:,.1f} ms para embeddar a consulta"
@@ -604,9 +645,69 @@ def cmd_buscar_vetorial(args) -> int:
     return 0
 
 
+def _cursor_de(texto: str | None):
+    """`AAAA-MM-DD,uuid` — o cursor de keyset da listagem sem consulta.
+
+    Uma data vazia (`,uuid`) é legítima e não é erro: é a cauda dos 31 acórdãos
+    sem `data_sessao`, que o `NULLS LAST` põe no fim. Ver `filtros.listar`."""
+    if not texto:
+        return None
+    parte_data, _, parte_id = texto.partition(",")
+    if not parte_id:
+        raise ValueError("o cursor é 'AAAA-MM-DD,uuid' — falta o uuid")
+    data = date.fromisoformat(parte_data) if parte_data.strip() else None
+    return (data, parte_id.strip())
+
+
+def cmd_listar(args) -> int:
+    """Filtro sem consulta textual — o caminho que não passa por perna nenhuma.
+
+    §9 o separa dos outros de propósito: "tudo do Plenário em março de 2026" não
+    tem texto a casar nem vetor a comparar. E é o **único** caminho da fase em
+    que a paginação por keyset é honesta, porque a ordem por data é estável
+    sobre o corpus inteiro — o escore de RRF não é, e P-10 diz isso.
+    """
+    filtros = _filtros_de(args)
+    if filtros.secao:
+        print("!! --secao é atributo de chunk e não se aplica à listagem sem\n"
+              "   consulta: ela devolve acórdãos, não trechos. Ignorado.\n")
+    try:
+        apos = _cursor_de(args.apos)
+    except ValueError as exc:
+        print(f"erro: {exc}", file=sys.stderr)
+        return 1
+
+    with db.conectar() as conn:
+        quantos = mod_filtros.contar_acordaos(conn, filtros)
+        pagina = mod_filtros.listar(conn, filtros, limite=args.k, apos=apos)
+
+    print(f"filtro: {filtros.descricao}")
+    print(f"{quantos:,} acórdãos casam o filtro; "
+          f"mostrando {len(pagina)}, do mais recente para o mais antigo\n")
+    for posicao, a in enumerate(pagina, start=1):
+        print(f"{posicao:>3}. Acórdão {a.num_acordao}/{a.ano_acordao} "
+              f"{a.colegiado} · {a.data_sessao} · {a.relator}")
+        print(f"     {a.processo or 'sem processo'} · "
+              f"{a.tipo_processo or 'sem tipo'}")
+    if len(pagina) == args.k:
+        data, ident = pagina[-1].cursor
+        print(f"\npróxima página: --apos '{data or ''},{ident}'")
+    return 0
+
+
 def cmd_buscar(args) -> int:
-    """A perna lexical pela linha de comando. Sem fusão e sem filtros — eles são
-    das etapas 7 e 9; aqui é P-5 sozinho, que é o que existe hoje."""
+    """A perna lexical pela linha de comando, agora com os filtros de §9.
+
+    Sem fusão ainda — ela é da etapa 10. Os filtros entram **dentro** da perna
+    (P-7), e sem consulta o comando cai na listagem de `cmd_listar`.
+    """
+    filtros = _filtros_de(args)
+    if not args.consulta:
+        if filtros.vazio:
+            print("erro: sem consulta e sem filtro não há o que buscar — dê um "
+                  "texto, ou um filtro de §9 para listar", file=sys.stderr)
+            return 1
+        return cmd_listar(args)
     if args.vetorial:
         return cmd_buscar_vetorial(args)
     versao = _versao_de(args)
@@ -614,9 +715,13 @@ def cmd_buscar(args) -> int:
         busca = busca_lexical.buscar(
             conn, args.consulta, versao=versao, teto=args.teto or None, k=args.k,
             limiar=args.limiar, quantos_termos=args.termos, com_texto=True,
+            filtros=filtros, estrategia=args.estrategia,
         )
         acordaos = _acordaos_de(conn, busca.trechos)
         total = busca_lexical.total_chunks_da_df(conn, versao)
+
+    if not filtros.vazio:
+        print(f"filtro: {filtros.descricao}  (amarração {busca.estrategia})\n")
 
     selecao = busca.selecao
     if selecao.df_ausente:
@@ -638,6 +743,36 @@ def cmd_buscar(args) -> int:
           f"{f', {busca.tentativas} tentativas' if busca.tentativas > 1 else ''})\n")
 
     _imprimir_trechos(busca.trechos, acordaos)
+    return 0
+
+
+def cmd_explicar(args) -> int:
+    """Etapa 9 de §15: o plano do Postgres para cada combinação de filtro (P-7).
+
+    Carrega o modelo porque a perna vetorial faz parte da pergunta — o filtro
+    dentro da CTE do k-NN é justamente o caso em que o índice pode parar de
+    responder. `--sem-vetorial` roda só a lexical, e o relatório declara o que
+    ficou de fora em vez de omitir.
+    """
+    versao = _versao_de(args)
+    variante = _variante_de(args, versao)
+    embeddador = None
+    if not args.sem_vetorial:
+        embeddador = _embeddador_aquecido(variante.modelo, args.dispositivo)
+
+    consultas = args.consulta or list(explicacao.CONSULTAS)
+    with db.conectar() as conn:
+        rodada = explicacao.rodar(
+            conn, versao=versao, variante=variante, embeddador=embeddador,
+            consultas=consultas, k=args.k, ef_search=args.ef_search,
+            repeticoes=args.repeticoes,
+            progresso=lambda texto: print(f"  {texto}", flush=True),
+        )
+    texto = explicacao.relatorio(rodada)
+    print("\n" + texto)
+    destino = _salvar_relatorio(texto, "fase2-filtros")
+    explicacao.salvar_medidas(rodada, destino.with_suffix(".jsonl"))
+    print(f"medidas cruas em {destino.with_suffix('.jsonl').relative_to(config.RAIZ)}")
     return 0
 
 
@@ -1637,10 +1772,29 @@ def main(argv: list[str] | None = None) -> int:
     _opcoes_de_chunking(p)
     p.set_defaults(func=cmd_indexar)
 
-    p = sub.add_parser("buscar", help="busca lexical pela linha de comando (P-5)")
+    p = sub.add_parser("explicar",
+                       help="EXPLAIN ANALYZE das combinações de filtro (etapa 9, P-7)")
+    p.add_argument("--consulta", action="append",
+                   help="repetível; o padrão são as três consultas fixas de §18")
+    p.add_argument("--sem-vetorial", action="store_true",
+                   help="só a perna lexical; não carrega o modelo")
+    p.add_argument("--sem-prefixo", action="store_true")
+    p.add_argument("--modelo", default=None, help=f"padrão: {config.MODELO_EMBEDDING}")
+    p.add_argument("--dispositivo", default=None, choices=["auto", "cuda", "cpu"])
+    p.add_argument("--k", type=int, default=explicacao.K)
+    p.add_argument("--ef-search", type=int, default=busca_vetorial.EF_SEARCH)
+    p.add_argument("--repeticoes", type=int, default=explicacao.REPETICOES,
+                   help="execuções quentes por combinação; a fria é sempre 1")
+    _opcoes_de_chunking(p)
+    p.set_defaults(func=cmd_explicar)
+
+    p = sub.add_parser("buscar", help="busca lexical, vetorial ou listagem, "
+                                      "com os filtros de §9 (P-5, P-7)")
     p.add_argument("--sem-prefixo", action="store_true",
                    help="com --vetorial: a variante sem prefixo contextual (D-002)")
-    p.add_argument("consulta")
+    # Opcional desde a etapa 9: filtro sem consulta é caso legítimo de §9, e
+    # cai na listagem por data com keyset de verdade.
+    p.add_argument("consulta", nargs="?", default=None)
     p.add_argument("--vetorial", action="store_true",
                    help="usa a perna vetorial em vez da lexical (§7)")
     p.add_argument("--modelo", default=None, help=f"padrão: {config.MODELO_EMBEDDING}")
@@ -1652,6 +1806,15 @@ def main(argv: list[str] | None = None) -> int:
                    help="teto de candidatos; 0 desliga, que é o padrão (D-030)")
     p.add_argument("--limiar", type=float, default=busca_lexical.LIMIAR_DF)
     p.add_argument("--termos", type=int, default=busca_lexical.TERMOS)
+    p.add_argument("--estrategia", default=mod_filtros.ESTRATEGIA,
+                   choices=list(mod_filtros.ESTRATEGIAS),
+                   help="como o filtro se prende ao chunk (P-7); medido na etapa 9")
+    p.add_argument("--iterative-scan", default=None,
+                   choices=list(busca_vetorial.MODOS_ITERATIVOS),
+                   help=f"com --vetorial e filtro; padrão {busca_vetorial.ITERATIVE_SCAN}")
+    p.add_argument("--apos", metavar="AAAA-MM-DD,uuid",
+                   help="sem consulta: a próxima página da listagem (keyset)")
+    _opcoes_de_filtro(p)
     _opcoes_de_chunking(p)
     p.set_defaults(func=cmd_buscar)
 

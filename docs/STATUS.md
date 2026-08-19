@@ -4,10 +4,105 @@
 > Detalhe de fase concluída vive no plano da fase, não aqui.
 > Histórico de levas anteriores a "Onde parou": `git log`, [DECISOES.md](DECISOES.md).
 
-**Última atualização:** 2026-08-19 16:45
-**Commit:** 7dda701 — Fase 2 etapa 8: os três braços perdem ou empatam, e o `k` do RRF é 200
+**Última atualização:** 2026-08-19 18:20
+**Commit:** a anotar no commit desta leva — Fase 2 etapa 9: filtros dentro de cada perna, e a
+desnormalização de P-7 não se paga
 
 ## Onde parou
+
+**Etapa 9 da Fase 2 concluída — os filtros de §9 entram dentro de cada perna, e as três frases que P-7
+deixou em suspenso estão respondidas com número.** Módulo [`filtros.py`](../src/teiu/filtros.py),
+[`explicacao.py`](../src/teiu/explicacao.py), os sete filtros em `./teiu buscar`, o caminho **sem consulta**
+com keyset de verdade, e o comando novo `./teiu explicar`, que refaz a matriz inteira em **1,3 min**.
+Decisão em [D-036](DECISOES.md), números em [§18 do plano da fase](plano-fase-2.md).
+
+**As três perguntas de P-7:**
+
+| pergunta | resposta |
+|---|---|
+| qual amarração — `IN`, `EXISTS` ou `JOIN` | **nenhuma ganha**: a diferença entre elas é menor que o ruído da própria rodada. Fica `semi`, que é a que P-7 escreveu |
+| quando ignorar os índices compensa | **o planner decide sozinho e decide certo** — em "um processo" ele larga o GIN *e* o HNSW e varre os 442 chunks do conjunto |
+| vale desnormalizar `data_sessao`/`colegiado` | **não**: a subárvore de `acordaos` custa **4,2%** do plano contra o gatilho de 20% |
+
+**O erro que P-7 nomeia tem tamanho medido, e o tamanho é a página vazia.** Filtrar depois do `LIMIT 20`
+perde resultado em **todas** as consultas de **todos** os cenários com junção — "colegiado num ano" devolve
+1 de 20 na lexical e 0 de 20 na vetorial. Quanto mais específico o pedido, mais vazia a resposta.
+
+**Dois achados que não estavam sendo procurados.**
+
+O primeiro: **`hnsw.iterative_scan` não é detalhe de configuração.** Em "colegiado num ano" — o ponto em que
+o HNSW ainda é usado *e* o filtro já morde — `off` devolve **2 dos 20** vizinhos; `relaxed_order` devolve
+20 e cobra 6,6 ms contra 3,0 ms. Esse cenário **não estava na primeira escada**: os degraus vizinhos não o
+mostram, porque num o planner larga o índice e no outro o filtro é largo demais. Mesmo modo de falha que a
+etapa 8 encontrou no `k` do RRF — ótimo local no eixo que ficou fixo.
+
+O segundo mudou **como o veredito é apurado**. O bloco A com `semi` e o bloco C com `relaxed_order` são a
+mesma consulta com a mesma configuração, e comparar as duas mede o piso de ruído de graça: as contagens de
+bloco batem **na unidade** (52.374 contra 52.374) e o tempo varia até **2,9×**. O trabalho é idêntico; o que
+muda é quanto dele estava em `shared_buffers`. Consequência prática: das duas contas do bloco D, só uma
+decide. A fatia do plano é razão *dentro de uma execução* e deu 3,6%, 4,3% e 4,2% em três rodadas; a
+diferença do par de mesma seletividade é subtração de duas medidas de tempo e deu 5,1%, **18,9%** e 7,5% —
+encostando no gatilho numa delas. `veredito_desnormalizar` passou a exigir que o par esteja acima do piso de
+ruído antes de contar, senão o mesmo comando trocaria de lado entre duas execuções.
+
+**Os 245 testes passam** (24 novos, entre eles a regressão de um erro real: casar por prefixo de nome de
+índice fazia `acordao_chunks_pkey` pontuar como tempo de `acordaos`, e o veredito da desnormalização sairia
+invertido *com aparência de medição*). As **17 invariantes** continuam passando.
+
+**O que a etapa não faz.** Não muda a fusão: os filtros estão nas duas pernas e `fusao.fundir` continua
+recebendo listas prontas, que é o desenho de P-6. A fusão com filtro é da etapa 10, junto com a API — e não
+há nada a inventar ali, porque cada perna já devolve a lista filtrada.
+
+## Onde parou (leva anterior, 2026-08-19 17:34)
+
+**Limpeza dos experimentos perdedores da etapa 8 — o banco voltou de 28 GB para 9.568 MB, e é esse banco
+que a etapa 9 vai medir.** Não é etapa: é a pendência que a etapa 8 deixou acionável, executada antes da
+etapa 9 porque ela mede latência com `EXPLAIN ANALYZE`, e um banco inflado por experimento que já respondeu
+à pergunta dele corromperia exatamente essa medida.
+
+| o que saiu | quanto | como | tempo |
+|---|---:|---|---:|
+| 768 dimensões (braço A) | 1.195.698 vetores + índice de 2.329 MB | `DROP INDEX` e `TRUNCATE` | 0,1 s |
+| sem prefixo (braço C) | 1.195.698 vetores + índice de 1.253 MB | `DROP INDEX` e `DELETE … com_prefixo = false` | 15 s |
+| chunking de 1.200 (braço B) | 2.038.602 chunks, **2.009.851 vetores em cascata** e índice de 2.233 MB | `DROP INDEX` e `indexacao.apagar_versao` | 2 min 39 s |
+| `lexema_df` do alvo 1.200 | 1.235.169 lexemas | `DELETE … versao_pipeline` | 1,6 s |
+
+| | antes | depois |
+|---|---:|---:|
+| banco | 28 GB | **9.568 MB** |
+| `acordao_chunks` | 13 GB | 5.896 MB |
+| `chunk_embeddings_384` | 8.957 MB | 2.446 MB |
+| índices HNSW vivos | 4 — 7.146 MB | **1 — 1.331 MB** |
+
+**O comando que a pendência prescrevia estava errado, e essa é a única correção da leva.**
+`./teiu chunkar --refazer --alvo 1200` apaga **e reconstrói** — refazer é o nome certo para o que ele faz,
+e não era isso que a limpeza queria. Descartar é só a primeira metade, e ela já existia como
+`indexacao.apagar_versao`, cuja docstring prevê exatamente este uso ("para descartar a estratégia perdedora
+depois de uma comparação"). Não há caminho de CLI para chamá-la sozinha; fica anotado nas pendências.
+
+**O `VACUUM FULL` é onde o espaço voltou para o disco, e custou 10 min 49 s** — 8 min 22 s em
+`chunk_embeddings_384`, que reconstrói o HNSW junto, e 3 min 15 s em `acordao_chunks`. Rodou com
+`maintenance_work_mem` de 2 GB e **zero workers**, porque a construção paralela aloca a memória inteira no
+`/dev/shm` do contêiner ([D-033](DECISOES.md)) e aqui não havia nada a ganhar correndo esse risco. De
+quebra ele compactou bloat anterior à etapa 8: `acordao_chunks` fechou em **5.896 MB**, abaixo dos 6.890 MB
+que a versão única ocupava antes de o braço B existir.
+
+**Nada do que a etapa 8 mediu depende do que foi apagado — conferido, não suposto.** Os quatro materiais de
+fusão foram validados linha a linha **antes** de qualquer `DELETE` (2.423 registros cada, JSON íntegro), e
+revarrer o do braço A (`fase2-fusao-20260818-1851.jsonl`) **depois** devolveu MRR 0,278, nDCG@10 0,307 e
+recall@20 de 50,7% — os mesmos números da tabela da leva anterior — em **4,3 s**, sem um único vetor de 768
+dimensões no banco. É a demonstração de que o material da etapa 7 faz o que foi inventado para fazer.
+
+`./teiu verificar` passa nas **17 invariantes** agora com uma versão de chunking e uma variante de embedding
+vivas, os **221 testes** continuam passando, e a perna vetorial responde.
+
+**O que a limpeza não faz: isolar a hipótese do page cache.** Os ~18,7 GB que saíram eram experimento; os
+2,4 GB de vetor e 1,3 GB de índice que sobraram são a configuração adotada — e são justamente eles os
+suspeitos de terem levado a perna lexical de 0,24 s (etapa 4) para 0,82 s (etapa 7). O banco voltou ao
+tamanho que tinha **na etapa 7**, não ao da etapa 4. Testar a hipótese exigiria medir sem os vetores
+adotados, e isso não está na mesa.
+
+## Onde parou (leva anterior, 2026-08-19 16:45)
 
 **Etapa 8 da Fase 2 concluída — os três braços perderam ou empataram, e a configuração da fase fica como
 estava, menos um número.** Migrações [`006_embedding_variante.sql`](../migrations/006_embedding_variante.sql)
@@ -496,16 +591,48 @@ plano de desenvolvimento ganhou caixas de progresso por fase.
   chunking vivas ao mesmo tempo, embeddadas sob o mesmo rótulo de modelo, dividiriam o mesmo espaço
   vetorial e o mesmo índice sem sintoma nenhum. `./teiu verificar` reprova isso desde a etapa 6; o rótulo
   do modelo vai precisar carregar a versão de chunking.
-- **Etapa 9 — filtros e `EXPLAIN ANALYZE` das combinações (P-7).** É a próxima. A fusão já está pronta
-  para receber filtro dentro de cada perna, que é o que P-7 exige — nenhuma das duas pernas conhece a
-  outra. Antes de começar, vale liberar as três variantes perdedoras da etapa 8 (~11 GB entre tabelas e
-  índices): `DELETE ... WHERE` mais `DROP INDEX` para as vetoriais e `./teiu chunkar --refazer` para o
-  alvo de 1.200. Os materiais gravados em `relatorios/` permitem qualquer recorte novo sobre elas sem
-  remedi-las.
-- Depois: a etapa 10 (API, paginação e a avaliação final).
+- ~~Limpeza dos experimentos perdedores da etapa 8~~ — feita em 2026-08-19: o banco caiu de **28 GB para
+  9.568 MB**, sobrou um índice HNSW em vez de quatro, e revarrer o material do braço A reproduziu os
+  números da etapa 8 sem os dados no banco.
+- ~~Etapa 9 — filtros e `EXPLAIN ANALYZE` das combinações (P-7)~~ — concluída em 2026-08-19
+  ([D-036](DECISOES.md)): as três amarrações empatam dentro do ruído, o planner larga os índices sozinho
+  quando o filtro é estreito, e **a desnormalização não se paga** — 4,2% do plano contra o gatilho de 20%.
+  As duas coisas que "ainda não tinham forma" tomaram forma: o filtro seletivo contra o HNSW resolve-se com
+  `hnsw.iterative_scan = 'relaxed_order'` dentro da CTE (sem ele, **2 dos 20** vizinhos no cenário certo), e
+  o caminho sem consulta é `filtros.listar`, com keyset por `(data_sessao, id)` e `NULLS LAST`.
+- **Etapa 10 — API, paginação e a avaliação final.** É a próxima, e fecha a fase. Quatro rotas de §10
+  (`/busca`, `/acordaos/{id}`, `/acordaos/{id}/secoes/{secao}`, `/saude`), a paginação **dentro do conjunto
+  recuperado** de P-10 — que é diferente do keyset da listagem, e a resposta tem de declarar `recuperados:
+  200` —, e a invariante nº 1 de §13 em `./teiu verificar`: o trecho devolvido **pelo caminho da busca** é
+  `secao.texto[char_inicio:char_fim]`. A fusão com filtro não tem nada a inventar: cada perna já devolve a
+  lista filtrada, e `fusao.fundir` recebe listas prontas.
+  **Levar para a etapa 10 três coisas que a etapa 9 mediu:** (a) o pior caso de latência é a perna vetorial
+  com filtro de seletividade intermediária — "relator num ano" e "colegiado num mês", 45–167 ms contra
+  2,3 ms sem filtro; (b) o p50/p95 do critério de pronto nº 4 tem de dizer se é frio ou quente, porque neste
+  banco a diferença chega a 20×; (c) `--estrategia` e `--iterative-scan` existem na CLI porque foram
+  medidos, e os padrões já são os que a medição escolheu — a API não precisa expô-los.
 
 ## Pendências abertas
 
+- **A perna vetorial com filtro de seletividade intermediária é o pior caso de latência da fase**, medido na
+  etapa 9 ([D-036](DECISOES.md)): "relator num ano" custa 60–167 ms e "colegiado num mês" 45–65 ms, contra
+  2,3 ms sem filtro. As duas faixas são ruins pelo mesmo motivo por lados opostos — o filtro não é seletivo
+  o bastante para o planner largar o HNSW, nem largo o bastante para o índice não ter de varrer muito.
+  Continua **dentro** do orçamento de 300 ms de P-5, e é o primeiro lugar a olhar se o p95 da etapa 10
+  decepcionar. `hnsw.max_scan_tuples` (padrão 20.000) é o botão que não foi varrido.
+- **O ruído de residência em `shared_buffers` limita o que qualquer medição de latência desta fase
+  distingue: até 2,9× entre duas medidas da mesma consulta com a mesma configuração**, com as contagens de
+  bloco batendo na unidade (etapa 9). Não é problema a resolver, é fato a declarar: toda tabela de latência
+  daqui para a frente precisa dizer o piso dela, e `explicacao.aferir_ruido` calcula esse piso de graça. É
+  também a leitura mais forte que existe hoje do gatilho da 1ª alavanca de §14.1 — `shared_buffers` de
+  128 MB contra 5.897 MB de chunks mais 1.331 MB de índice —, que continua **não disparado**, porque o que
+  ele compra é estabilidade de medição, não recall.
+- **`migrations/004_busca.sql` cita "Ver D-036" querendo dizer [D-028](DECISOES.md)** — a numeração
+  pré-alocada que D-028 explica ter abandonado. Agora D-036 existe e é outra coisa (os filtros), então a
+  referência ficou apontando para a decisão errada. **A migração não pode ser editada**: `db.migrar` compara
+  o sha256 do arquivo com o gravado em `schema_migracoes` e recusa migração alterada depois de aplicada.
+  Conserto possível: uma migração nova que só corrija o comentário, ou deixar como está com esta anotação.
+  Não vale uma migração; fica anotado.
 - **Atualização diária não agendada** ([D-026](DECISOES.md)). O mecanismo está pronto e verificado; falta a
   linha no `crontab`. O recorte envelhece a partir de 14/08/2026, e **2026 é o ano mais afetado** — tem
   11.096 acórdãos contra 18.577 em 2025, porque o ano está em curso. Toda afirmação sobre jurisprudência
@@ -566,7 +693,10 @@ plano de desenvolvimento ganhou caixas de progresso por fase.
   corpus. **Não foi isolado por experimento** — isolar exigiria medir a perna lexical num banco sem os
   vetores. É a pendência de latência mais cara que a fase tem, porque **a fusão herda essa mediana**
   (0,86 s, dos quais 0,03 s são a perna vetorial), e porque ela recoloca o gatilho de P-5 em cima da perna
-  lexical dentro da busca híbrida.
+  lexical dentro da busca híbrida. **A limpeza de 19/08 não isola a hipótese**: os 18,7 GB que saíram
+  eram os experimentos da etapa 8, e os 2,4 GB de vetor mais 1,3 GB de índice que ficaram são exatamente os
+  suspeitos. O banco voltou ao tamanho da etapa 7 — que é onde a medição de 0,82 s foi feita —, não ao da
+  etapa 4. Isolar exige medir a perna lexical num banco sem os vetores adotados.
 - **O viés do acórdão grande é pior na perna vetorial**: 48,7% de recall@20 nos de 41+ chunks contra 23,4%
   nos de 5–12 — **2,08×**, contra 1,45× da perna lexical. E o viés de colegiado também: Plenário/câmaras
   passa de 2,0× para 2,2×. As duas pernas ranqueiam por chunk, mas a vetorial premia mais a repetição
@@ -585,19 +715,33 @@ plano de desenvolvimento ganhou caixas de progresso por fase.
   embeddadas sob o mesmo `modelo` cairiam no mesmo espaço vetorial e no mesmo índice HNSW, e metade dos
   vizinhos de qualquer consulta viria do experimento errado, sem sintoma. `./teiu verificar` reprova a
   mistura desde a etapa 6; o que falta decidir é como o rótulo carrega a versão.
+- **Descartar uma versão de chunking não tem caminho de CLI.** `indexacao.apagar_versao` existe e é o que a
+  limpeza usou, mas o único comando que a chama é `./teiu chunkar --refazer`, que apaga **e reconstrói** —
+  quem quiser só descartar precisa escrever Python. Não é urgente (é operação rara, e a chave estrangeira
+  composta faz os vetores saírem em cascata sozinhos), mas é uma operação destrutiva que hoje só existe
+  fora da interface que o projeto documenta. Um `./teiu chunkar --descartar` resolveria, e cabe na etapa 9
+  ou depois.
 - **`relatorios/` está no `.gitignore`, e é lá que mora tudo que a fase mediu.** São os relatórios de cada
   etapa e, o que pesa mais, os **materiais de fusão** (`.jsonl`, ~15 MB cada) — o artefato que a etapa 7
   inventou justamente para que revarrer não custasse outra passada de banco. Sem eles, reproduzir qualquer
   número da fase exige remedir: 40 min por braço na etapa 8, mais de uma hora nas etapas 4 e 6. Eles
   existem em um disco só, e o WSL reiniciou duas vezes durante a etapa 8. Versionar o diretório inteiro é
   ruim (são ~60 MB e crescem), mas os materiais e os `.csv/.json` de execução são a memória experimental do
-  projeto e hoje não têm cópia. Decidir: versionar só os materiais, ou copiá-los para fora da máquina.
+  projeto e hoje não têm cópia. Decidir: versionar só os materiais, ou copiá-los para fora da máquina. **A limpeza de 19/08 subiu o preço disto**: os dados dos
+  três braços da etapa 8 saíram do banco, então os quatro `.jsonl` passaram a ser a **única** cópia do que
+  aqueles experimentos mediram. Refazer o braço A custaria 3 h 23 de placa mais o índice.
 - **A regra de seleção da varredura compara o padrão só com o argmax global, e a tolerância dela mede só
   MRR.** Foi o que escondeu o `k` 200 na etapa 7 ([D-035](DECISOES.md)): o argmax era `w 3 · k 500`, que
   empatava em MRR e perdia recall, a regra manteve o padrão corretamente *segundo o que ela olha*, e o
   ponto `w 1 · k 200` — que domina o padrão em **todas** as métricas — nunca foi isolado. A etapa 8 mudou
   o padrão em vez da regra, porque mexer no critério de seleção pede medição própria. Fica aberto: uma
   regra que também procurasse pontos que dominam o padrão acharia isto sozinha.
+- ~~Sobraram ~15 GB de experimento perdedor no banco~~ — **resolvido em 2026-08-19**: saíram 18,7 GB e o
+  banco fechou em **9.568 MB**, com um índice HNSW vivo em vez de quatro. `./teiu verificar` passa nas 17
+  invariantes e o material do braço A reemite os números da etapa 8 em 4,3 s sem os vetores no banco. Uma
+  correção ao texto abaixo, que segue preservado: **o comando do braço B estava errado** — `chunkar
+  --refazer` apaga e reconstrói; descartar é `indexacao.apagar_versao`, que não tem caminho de CLI. O
+  texto original:
 - **Sobraram ~15 GB de experimento perdedor no banco, e eles têm de sair — decidido, falta executar.**
   O banco está em **28 GB** e a configuração adotada usa menos de metade disso. Não atrapalha correção
   nenhuma, mas atrapalha a única coisa que a fase ainda mede mal: **page cache**. A máquina tem 7,6 GB de
