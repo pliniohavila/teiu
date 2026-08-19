@@ -185,3 +185,81 @@ def estatisticas(conn, versao: str | None = None) -> list[tuple]:
     with conn.cursor() as cur:
         cur.execute(sql, parametros)
         return cur.fetchall()
+
+
+# ------------------------------------------------- simulação de alvo (etapa 8)
+
+# A amostra é de **seções**, e os chunks dela entram todos. Amostrar chunk a
+# chunk daria a distribuição de uma versão que ainda não existe — o que se quer
+# medir é justamente o que outro alvo produziria. Pooling os chunks de uma
+# amostra uniforme de seções reproduz a distribuição de chunks do corpus sem
+# viés: cada seção contribui com a fatia que ela de fato tem lá.
+SELECT_AMOSTRA_SECOES = """
+SELECT s.secao, s.texto,
+       a.tribunal, a.num_acordao, a.ano_acordao, a.colegiado, a.relator,
+       a.data_sessao, a.processo, a.tipo_processo, a.assunto
+  FROM acordao_secoes s
+  JOIN acordaos a ON a.id = s.acordao_id
+ WHERE NOT (s.secao = ANY(%(fora)s))
+ ORDER BY md5(s.id::text)
+ LIMIT %(quantas)s
+"""
+
+
+@dataclass(frozen=True)
+class SecaoAmostrada:
+    secao: str
+    texto: str
+    prefixo: str
+
+
+def amostra_de_secoes(
+    conn, quantas: int = 1500, secoes_fora: tuple[str, ...] = ("QUORUM",)
+) -> list[SecaoAmostrada]:
+    """Seções reais do corpus, as mesmas em toda execução.
+
+    `md5(id::text)` pelo mesmo motivo da amostra de chunks de `embedding`:
+    sorteio estável, independente da ordem física da tabela, para que duas
+    simulações sejam comparáveis entre si.
+    """
+    with conn.cursor() as cur:
+        cur.execute(SELECT_AMOSTRA_SECOES,
+                    {"fora": list(secoes_fora), "quantas": quantas})
+        saida = []
+        for (secao, texto, tribunal, num, ano, colegiado, relator, data_sessao,
+             processo, tipo_processo, assunto) in cur.fetchall():
+            saida.append(SecaoAmostrada(secao, texto, prefixo.montar(
+                secao=secao, tribunal=tribunal, num_acordao=num, ano_acordao=ano,
+                colegiado=colegiado, relator=relator, data_sessao=data_sessao,
+                processo=processo, tipo_processo=tipo_processo, assunto=assunto,
+            )))
+        return saida
+
+
+def simular(
+    secoes: list[SecaoAmostrada],
+    alvo: int,
+    minimo: int = chunking.MINIMO,
+    maximo: int = chunking.MAXIMO,
+    sobrepor: int = chunking.SOBREPOR,
+    com_prefixo: bool = True,
+) -> list[str]:
+    """Os textos que `chunkar` produziria naquele alvo, prontos para o modelo.
+
+    Prontos para o modelo, e não os textos crus: o que estoura o limite de
+    tokens é o que de fato vai para o E5, prefixo contextual incluído — e o
+    prefixo custa entre 40 e 60 tokens em todo chunk. Medir sem ele subestimaria
+    a truncagem em exatamente a parte que não depende do alvo.
+    """
+    from .embedding import texto_do_chunk
+
+    saida: list[str] = []
+    for secao in secoes:
+        for ini, fim in chunking.chunkar(
+            secao.texto, alvo=alvo, minimo=minimo, maximo=maximo,
+            sobrepor=sobrepor
+        ):
+            saida.append(
+                texto_do_chunk(secao.prefixo, secao.texto[ini:fim], com_prefixo)
+            )
+    return saida

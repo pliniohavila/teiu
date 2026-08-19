@@ -1014,3 +1014,104 @@ presumido: **52,5% de recall@20 e MRR de 0,296, contra 39,7% e 0,137 da régua**
 dobro do MRR. A etapa 8 rechunkará e trocará a dimensão para 768 sobre este mesmo material, e a comparação
 já tem forma: é a mesma varredura, sobre listas recuperadas do mesmo jeito, e o custo dela é uma passada de
 banco por perna.
+
+---
+
+## D-035 — 2026-08-19 16:39 — 384 dimensões ganham de 768, o prefixo se paga, o alvo de 1.800 fica, e o `k` do RRF é 200 · vigente
+
+Implementa a **etapa 8 de §15** de [plano-fase-2.md](plano-fase-2.md). Migrações
+[`006_embedding_variante.sql`](../migrations/006_embedding_variante.sql) e
+[`007_indice_por_variante.sql`](../migrations/007_indice_por_variante.sql), `embedding.Variante`, o comando
+`./teiu chunkar --simular` e o `--contra` de `./teiu avaliar`. Números completos em
+[§18](plano-fase-2.md).
+
+**Contexto.** Três decisões da fase estavam abertas por falta de medição, e nenhuma dependia das outras: a
+dimensão do vetor (P-1, que dizia "rodam-se os dois e ganha quem recuperar melhor"), o prefixo contextual
+determinístico ([D-002](#d-002), provisória com revisão marcada para o fim da Fase 2) e o alvo do chunk
+([D-019](#d-019), provisória desde a Fase 1, com a pendência dos "40,3% de chunks truncados" atrás dela).
+O fatorial completo seriam oito rodadas de três horas.
+
+**Decisão.**
+
+1. **A dimensão fica em 384, e por qualidade — o custo nem entra na conta.** `multilingual-e5-base`
+   (768 dim) perde: fusão com 50,7% de recall@20 contra 53,8%, MRR 0,278 contra 0,299, McNemar de 212
+   ganhas contra 136 (z = −4,1). **E não é o índice**: comparando as duas buscas *exatas*, com o HNSW fora
+   da jogada dos dois lados, são 43,7% contra 48,5%. O modelo maior **traz menos** — "em qualquer posição
+   lida" dá 66,6% contra 71,5%. As 2,5× de placa (3 h 23 contra 1 h 21) e 2,2× de espaço viraram
+   irrelevantes. `multilingual-e5-large` sai de cogitação junto: P-1 o admitia "só se os dois primeiros
+   decepcionarem", e o que se mediu não é decepção do menor, é ausência de gradiente na família.
+2. **O prefixo contextual de D-002 fica, e deixa de ser provisório por falta de medida.** Tirá-lo custa 4,4
+   pontos de recall@20 na perna vetorial (46,9% → 42,5%), 4,0 na fusão (McNemar 230/132, z = −5,2) e
+   **6,9 pontos no trecho** (29,4% → 22,5%). O mecanismo apareceu numa coluna que ninguém tinha olhado: sem
+   prefixo a perna devolve **250 acórdãos distintos** nos 300 trechos lidos, contra 185 com — o prefixo é
+   texto *compartilhado entre os chunks do mesmo acórdão*, então induz semelhança intradocumento e
+   concentra a lista. É a mesma força que produz o viés de acórdão grande da etapa 6, e agora há número
+   dos dois lados.
+3. **O alvo do chunk fica em 1.800, e a pendência da truncagem fecha com ele.** Um alvo de 1.200 com teto
+   de 1.800 derruba a truncagem de **43,4% para 1,4%** dos chunks — e no acórdão dá **empate** (178
+   perdidas contra 165 ganhas, z = 0,7; MRR 0,299 nos dois), perde no trecho (35,5% → 29,8%) e cobra 1,67×
+   de chunks, 1,67× de placa, 1,68× de índice e **8× de latência na perna lexical** (2,38 s contra 0,27 s
+   para a mesma configuração lexical na mesma semana). O empate é a soma de dois efeitos opostos: a perna
+   lexical **melhora** (39,7% → 42,3%, com 1,81× mais candidatos chegando ao ranqueamento) e a vetorial
+   **piora** (46,9% → 46,1%, com os mesmos 300 trechos cobrindo 166 acórdãos em vez de 185).
+4. **O `k` do RRF passa de 60 para 200.** Nos pesos adotados, sobre as mesmas listas e sem uma ida ao
+   banco, ganha em tudo: MRR 0,296 → 0,299, nDCG@10 0,324 → 0,329, recall@20 52,5% → 53,8% e recall@20 de
+   trecho 33,5% → 35,5%, com McNemar de 67 contra 35 (z = −3,2). Depois de 200 a curva satura até
+   k = 20.000, então é pico e não borda de grade. E o efeito se repete nos **três** braços medidos
+   independentemente (z = −3,2, −4,1 e −3,7). Custo: zero — é constante numa fórmula.
+5. **Um vetor passa a dizer de que experimento ele é** (migração 006). `chunk_embeddings_*` ganhou
+   `versao_pipeline` e `com_prefixo`, com **chave estrangeira composta** contra `(id, versao_pipeline)` de
+   `acordao_chunks`. As colunas ficam denormalizadas ali por uma razão decisiva: **o predicado de um índice
+   parcial só enxerga colunas da própria tabela**, e sem elas não há como construir um HNSW que contenha um
+   experimento e só ele.
+6. **Índice parcial que não isola a variante é derrubado** (migração 007), e `./teiu verificar` reprova
+   recriá-lo. Um índice cujo predicado pare em `modelo` continua **válido** depois que a segunda variante
+   entra na tabela, e passa a servir vizinhos das duas na mesma consulta.
+7. **A comparação entre braços é `--contra` sobre materiais gravados**, não outra passada de banco. De um
+   `.jsonl` saem a fusão adotada e as duas pernas dela, remontadas sem banco e sem modelo, marcadas como
+   relidas; de um `.csv/.json` sai a primeira rodada. O que não viu as mesmas consultas na mesma ordem não
+   entra.
+
+**Por quê.**
+
+**O desenho foi um fator por vez contra a mesma linha de base**, e não fatorial, porque cada braço custa de
+2 a 4 horas e as três perguntas eram independentes. O preço disso está dito: a etapa **não** responde se
+dois ganhos se somam — e como nenhum dos três ganhou, a pergunta ficou sem objeto.
+
+**O alvo do chunk saiu de medição, não de palpite.** `./teiu chunkar --simular` chunka seções reais nos
+alvos candidatos e passa o resultado pelo tokenizador do próprio modelo, com o prefixo incluído. Ela
+mostrou que **quem decide a truncagem é o teto, não o alvo** — um chunk chega ao máximo sempre que um bloco
+sozinho estoura o alvo —, e por isso `maximo` entrou no rótulo da versão (`c2-a1200-m1800-s1`), que
+`chunking.versao()` não fazia. O padrão continua mudo de propósito: `c2-a1800-s1` está carimbado em 1,2
+milhão de linhas e em todos os relatórios da fase.
+
+**A armadilha que §13 previa já era bug, não risco.** `./teiu embeddar --sem-prefixo` existia desde a etapa
+6 e escrevia sob o mesmo rótulo de modelo, contra os mesmos `chunk_id`: dois experimentos no mesmo espaço
+vetorial, sem sintoma. Escondido por ninguém ter usado a opção. A correção não foi uma checagem, foi uma
+coluna — e com isso a invariante "vetores de uma versão só", que varria 1,2 milhão de linhas para descobrir
+a mistura *depois do fato*, virou uma consulta de catálogo que confere se a amarra continua no lugar. É o
+padrão da fase: quando dá para transformar uma checagem numa restrição, transforma.
+
+**A regra de seleção da etapa 7 tem um limite, e ele foi o que escondeu o `k`.** Ela compara o padrão com o
+**argmax global** e com mais ninguém, e a tolerância é medida só em MRR. Na etapa 7 o argmax era
+`w 3 · k 500` — empatava em MRR, perdia recall —, a regra manteve o padrão *corretamente segundo o que ela
+olha*, e o ponto `w 1 · k 200`, que domina o padrão em todas as métricas, nunca foi isolado. A saída foi
+**mudar o padrão, não a regra**: mexer no critério de seleção pede medição própria, e esta etapa já tinha
+três braços.
+
+**Consequência.**
+
+A configuração da fase não muda, exceto pelo `k`: **384 dimensões, `halfvec`, prefixo contextual,
+alvo de 1.800, `ef_search` 1000, RRF com pesos 1/1 e `k` 200**. Três decisões provisórias deixam de ser
+provisórias por medição — P-1, D-002 e D-019 —, e a etapa custou ~9 h de máquina para dizer, em três de
+quatro frentes, "o que já estava lá está certo". É resultado, e é o mais fácil de não publicar.
+
+O que sobra no banco são três variantes perdedoras ocupando ~11 GB (768 dim: 2.335 MB de tabela mais 2.329
+de índice; sem prefixo: 1.038 mais 1.253; alvo 1.200: 2.038.602 chunks mais tabela e índice). Elas ficam
+até a etapa 9 começar — descartá-las é `DELETE ... WHERE` mais `DROP INDEX` mais
+`./teiu chunkar --refazer`, e ter o material gravado em `relatorios/` significa que qualquer recorte novo
+sobre elas não exige remedi-las.
+
+A pendência dos **40,3% de chunks truncados sai de circulação**: ela existia como argumento para medir um
+alvo menor, e o alvo menor foi medido. O que fica no lugar é mais forte — a truncagem foi para 1,4% e o
+recall de acórdão não se mexeu.

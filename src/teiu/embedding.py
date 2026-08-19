@@ -52,6 +52,7 @@ import hashlib
 import math
 import os
 import struct
+import re
 import time
 from dataclasses import dataclass, field
 from typing import Callable, Protocol, Sequence, runtime_checkable
@@ -74,6 +75,10 @@ class Modelo:
     dimensao: int
     limite_tokens: int = 512
     pesos_mb: int = 0        # aproximado, só para o relatório dizer o que baixou
+    # Apelido de três letras. Serve para nomear índice (identificador do
+    # Postgres: 63 caracteres, sem barra) e para caber na coluna de rótulo das
+    # tabelas de §11 — `multilingual-e5-small` sozinho já estoura os 26.
+    apelido: str = ""
 
     @property
     def tabela(self) -> str:
@@ -82,15 +87,118 @@ class Modelo:
 
 MODELOS: dict[str, Modelo] = {
     m.nome: m for m in (
-        Modelo("intfloat/multilingual-e5-small", 384, pesos_mb=471),
-        Modelo("intfloat/multilingual-e5-base", 768, pesos_mb=1112),
+        Modelo("intfloat/multilingual-e5-small", 384, pesos_mb=471, apelido="e5s"),
+        Modelo("intfloat/multilingual-e5-base", 768, pesos_mb=1112, apelido="e5b"),
         # O de 1024 dimensões não tem tabela na migração 004, de propósito: P-1
         # só o admite "se os dois primeiros decepcionarem", e admiti-lo custaria
         # ~10 h de GPU e ~5,6 GB entre tabela e índice. Fica declarado para que
         # medi-lo seja uma decisão, e não um `--modelo` digitado por engano.
-        Modelo("intfloat/multilingual-e5-large", 1024, pesos_mb=2240),
+        Modelo("intfloat/multilingual-e5-large", 1024, pesos_mb=2240, apelido="e5l"),
     )
 }
+
+# A versão de chunking entra em SQL como **literal** — no predicado do índice
+# parcial, que só é usado quando o planner consegue prová-lo — e por isso ela
+# passa por aqui antes. O rótulo sai de `chunking.versao()`, mas nada impede
+# alguém de digitar `--versao` na linha de comando.
+_VERSAO_VALIDA = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,40}$")
+
+
+@dataclass(frozen=True)
+class Variante:
+    """O experimento a que um vetor pertence: **tudo que muda o vetor**.
+
+    A dimensão já era distinguida por tabela (D-004) e o modelo por rótulo. A
+    etapa 8 acrescenta as outras duas coisas que mudam o vetor sem mudar nenhuma
+    das duas: a **versão de chunking** (outro alvo, outro texto) e o **prefixo
+    contextual** (D-002). Um vetor de 384 dimensões do `e5-small` pode ser de
+    três experimentos diferentes, e antes desta classe os três moravam no mesmo
+    espaço vetorial e no mesmo índice HNSW sem sintoma nenhum — metade dos
+    vizinhos de uma consulta viria do experimento errado, e o resultado seria
+    recall pior, não erro.
+
+    Note o que **não** está aqui, e continua não estando: dispositivo e precisão.
+    §2.8 mediu que os vetores são os mesmos, e carimbá-los obrigaria a
+    re-embeddar o corpus toda vez que uma rodada fosse retomada na CPU. O
+    critério é único e é este — entra o que muda o vetor.
+    """
+
+    modelo: str
+    versao: str
+    com_prefixo: bool = True
+
+    def __post_init__(self) -> None:
+        if self.modelo not in MODELOS:
+            raise ValueError(
+                f"modelo desconhecido: {self.modelo!r}. O nome entra na SQL como "
+                f"literal e por isso só sai de embedding.MODELOS. "
+                f"Conhecidos: {', '.join(sorted(MODELOS))}"
+            )
+        if not _VERSAO_VALIDA.match(self.versao or ""):
+            raise ValueError(
+                f"versão de chunking inválida: {self.versao!r}. Ela entra no "
+                f"predicado do índice como literal; só letras, dígitos, ponto, "
+                f"traço e sublinhado."
+            )
+
+    @property
+    def dimensao(self) -> int:
+        return MODELOS[self.modelo].dimensao
+
+    @property
+    def tabela(self) -> str:
+        return MODELOS[self.modelo].tabela
+
+    @property
+    def predicado(self) -> str:
+        """O `WHERE` que isola este experimento — literal, e por construção o
+        mesmo no índice parcial e na busca.
+
+        Ser a **mesma string** nos dois lugares não é economia de digitação: é o
+        que garante que o predicado do índice case com o da consulta, que é a
+        condição para o Postgres usar um índice parcial. Escrever os dois à mão
+        em arquivos diferentes é como se perde um índice de 1,3 GB em silêncio.
+        """
+        return (f"modelo = '{self.modelo}'"
+                f" AND versao_pipeline = '{self.versao}'"
+                f" AND com_prefixo = {'true' if self.com_prefixo else 'false'}")
+
+    def predicado_em(self, alias: str) -> str:
+        """O mesmo predicado, qualificado por um alias de tabela."""
+        return " AND ".join(f"{alias}.{parte}"
+                            for parte in self.predicado.split(" AND "))
+
+    @property
+    def curto(self) -> str:
+        return self.modelo.rsplit("/", 1)[-1]
+
+    @property
+    def apelido(self) -> str:
+        return MODELOS[self.modelo].apelido or self.curto
+
+    @property
+    def tag(self) -> str:
+        """O rótulo curto que distingue esta variante numa tabela: `e5s a1800`.
+
+        Curto porque a coluna de §11 tem 26 caracteres e precisa caber junto do
+        `ef_search`; completo porque duas linhas que truncam para a mesma string
+        são duas linhas que o leitor não pode comparar — que é exatamente o que
+        a etapa 8 pede da tabela.
+        """
+        alvo = self.versao.split("-")[1] if "-" in self.versao else self.versao
+        return f"{self.apelido} {alvo}" + ("" if self.com_prefixo else "/sp")
+
+    @property
+    def rotulo(self) -> str:
+        sem = "" if self.com_prefixo else " · sem prefixo"
+        return f"{self.curto} · {self.versao}{sem}"
+
+    @property
+    def sufixo(self) -> str:
+        """O pedaço que distingue esta variante no nome de um índice."""
+        limpo = "".join(c for c in self.versao if c.isalnum())
+        return limpo + ("" if self.com_prefixo else "_sp")
+
 
 # Lote de codificação. §2.8 mediu com 32 — pico de 407 MB de VRAM em 384
 # dimensões, contra 3,1 GB livres na placa. Há folga para subir, mas a placa

@@ -348,7 +348,7 @@ def test_o_plato_conta_quantos_pontos_empatam_com_o_melhor():
 
 
 def test_o_padrao_candidato_e_o_da_mesma_perna_vetorial_do_campeao():
-    """A grade tem um (w = 1, k = 60) por perna vetorial. Comparar o da perna
+    """A grade tem um (w = 1, `K_RRF`) por perna vetorial. Comparar o da perna
     fraca com o campeão da perna forte mediria a diferença entre duas pernas, e
     a regra do platô rejeitaria o padrão por um motivo que não é dela."""
     class ResumoFalso:
@@ -369,3 +369,106 @@ def test_o_padrao_candidato_e_o_da_mesma_perna_vetorial_do_campeao():
     escolhido, campeao = fusao.escolher(pontos)
     assert escolhido.configuracao.razao == 1.0
     assert escolhido.vetorial == "forte" == campeao.vetorial
+
+
+# ------------------------------- comparar duas variantes (etapa 8)
+
+def test_o_material_gravado_volta_como_rodadas_marcadas_de_arquivo(tmp_path):
+    """Como a etapa 8 compara uma variante nova contra a etapa 7 sem remedir.
+
+    O material guarda listas, então dele saem a fusão **e** as pernas, remontadas
+    sem banco e sem modelo. Elas têm de chegar marcadas `de_arquivo`: uma linha
+    relida do disco viu outro estado de cache, e o relatório de §11 separa "esta
+    rodada" de "aquela rodada" justamente por essa marca — sem ela, a coluna de
+    latência viraria uma comparação que ninguém mediu.
+    """
+    from teiu import cli
+
+    material, _ = _material_de_duas_pernas()
+    material.meta = {"versao": "c2-a1800-s1", "k": 20, "profundidade": 300}
+    caminho = fusao.salvar(material, tmp_path / "fase2-fusao-teste")
+
+    rodadas = cli._rodadas_do_material(fusao.carregar(caminho))
+    assert [r.perna for r in rodadas] == ["fusão", "lexical", "vetorial"]
+    assert all(r.de_arquivo == "fase2-fusao-teste" for r in rodadas)
+    # As medidas vêm do material, não de um banco: mesma consulta, mesmas
+    # posições que a etapa 7 publicou.
+    assert all(len(r.medidas) == len(material.consultas) for r in rodadas)
+
+
+def test_a_perna_vetorial_de_um_material_antigo_herda_a_versao_do_meta():
+    """O material da etapa 7 não tem `versao_chunking` por perna — a coluna nem
+    existia. Ele continua sendo o termo de comparação da etapa 8, e por isso a
+    variante daquela perna sai do `meta` do material em vez de virar branco. Um
+    arquivo publicado não se reescreve para caber num código novo."""
+    material, _ = _material_de_duas_pernas()
+    material.meta = {"versao": "c2-a1800-s1"}
+    cfg = fusao.configuracao_da_perna(material, "vetorial")
+    assert cfg.versao == "c2-a1800-s1" and cfg.com_prefixo
+    assert cfg.variante.tag == "e5s a1800"
+
+
+def test_contra_aceita_material_e_execucao_e_pareia_só_o_que_bate(tmp_path):
+    """`--contra` é o mecanismo de comparação da etapa 8, e ele lê dois formatos.
+
+    Um `.jsonl` é material de fusão: dele saem a fusão adotada e as duas pernas
+    dela. Um `.csv/.json` é execução: dela sai a primeira rodada, que é a de
+    referência daquele relatório. E o que não viu as mesmas consultas, na mesma
+    ordem, **não entra** — McNemar sobre duas listas desalinhadas não é uma
+    comparação errada, é um número sem significado.
+    """
+    from teiu import avaliar, cli
+
+    material, caso = _material_de_duas_pernas()
+    material.meta = {"versao": "c2-a1800-s1", "k": 20, "profundidade": 300}
+    do_material = fusao.salvar(material, tmp_path / "fase2-fusao-x")
+
+    rodadas = cli._rodadas_do_material(fusao.carregar(do_material))
+    execucao = avaliar.salvar_execucao(
+        rodadas[:1], tmp_path / "fase2-avaliacao-x", {"versao": "c2-a1800-s1"}
+    )
+
+    dos_dois = cli._rodadas_de_contra(f"{do_material},{execucao}")
+    assert [r.perna for r in dos_dois] == ["fusão", "lexical", "vetorial", "fusão"]
+
+    # O conjunto de casos filtra: estas rodadas viram uma consulta só.
+    assert len(cli._rodadas_de_contra(str(do_material), [caso])) == 3
+    outro = type(caso)(
+        "outra-tese", caso.acordao_id, "", None, (), (), 0, 0
+    )
+    assert cli._rodadas_de_contra(str(do_material), [outro]) == []
+
+
+def test_o_k_padrao_do_rrf_e_o_que_a_medicao_escolheu():
+    """P-6 partiu do k = 60 do artigo original, e a etapa 8 mediu 200 — melhor em
+    MRR, nDCG@10, recall@20 e recall de trecho, nos três braços, a custo zero.
+
+    O teste existe porque a constante é o tipo de coisa que volta ao valor
+    "canônico" numa refatoração distraída: 60 é o número que está na literatura,
+    e 200 é o número que está na medição deste corpus. Se alguém precisar
+    mudá-lo, que seja com outra medição — e este teste é onde ela aparece.
+    """
+    assert fusao.K_RRF == 200
+    assert fusao.K_RRF in fusao.KS_RRF, (
+        "o padrão tem de estar na grade varrida, senão a varredura não contém "
+        "a própria linha de base"
+    )
+
+
+def test_k_maior_achata_o_peso_da_posicao_e_e_isso_que_200_compra():
+    """O mecanismo por trás do número, para que ele não seja só um valor mágico.
+
+    Com k = 60 a 1ª posição vale 1/61 e a 20ª vale 1/80 — razão de 1,3. Com
+    k = 200, 1/201 contra 1/220, razão de 1,09. O k maior achata a curva, então
+    aparecer nas **duas** pernas pesa mais do que aparecer no topo de uma só —
+    que é exatamente o efeito que a fusão existe para produzir.
+    """
+    def razao(k):
+        return (1 / (k + 1)) / (1 / (k + 20))
+
+    assert razao(60) > razao(fusao.K_RRF) > 1.0
+
+    # Um item mediano nas duas pernas contra um item no topo de uma só: com
+    # k = 200 o primeiro ganha, com k = 60 não.
+    listas = [["nas_duas", "so_lexical"], ["so_vetorial", "nas_duas"]]
+    assert fusao.fundir(listas, k=fusao.K_RRF)[0] == "nas_duas"

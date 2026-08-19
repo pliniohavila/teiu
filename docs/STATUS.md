@@ -4,10 +4,65 @@
 > Detalhe de fase concluída vive no plano da fase, não aqui.
 > Histórico de levas anteriores a "Onde parou": `git log`, [DECISOES.md](DECISOES.md).
 
-**Última atualização:** 2026-08-17 23:54
-**Commit:** 48a10d1 — Fase 2 etapa 7: a fusão RRF bate as duas pernas e o teto do modelo
+**Última atualização:** 2026-08-19 16:45
+**Commit:** a commitar — Fase 2 etapa 8
 
 ## Onde parou
+
+**Etapa 8 da Fase 2 concluída — os três braços perderam ou empataram, e a configuração da fase fica como
+estava, menos um número.** Migrações [`006_embedding_variante.sql`](../migrations/006_embedding_variante.sql)
+e [`007_indice_por_variante.sql`](../migrations/007_indice_por_variante.sql), `embedding.Variante`, o
+comando `./teiu chunkar --simular` e o `--contra` de `./teiu avaliar`. A decisão está em
+[D-035](DECISOES.md), e os números em [§18 do plano da fase](plano-fase-2.md).
+
+**O desenho foi um fator por vez contra a mesma linha de base** — não fatorial, porque cada braço custa de
+2 a 4 h e as três perguntas eram independentes. Tudo em `k` 200, sobre as mesmas 2.423 teses:
+
+| configuração | r@1 | r@20 | **MRR** | **nDCG@10** | r@20 trecho | McNemar contra a base |
+|---|---:|---:|---:|---:|---:|---|
+| **A base — 384 dim, alvo 1.800, com prefixo** | **21,1%** | 53,8% | **0,299** | 0,329 | **35,5%** | — |
+| A · 768 dimensões | 19,9% | 50,7% | 0,278 | 0,307 | 31,8% | **212/136, z = −4,1** · perde |
+| C · sem prefixo contextual | 19,2% | 49,8% | 0,277 | 0,307 | 31,4% | **230/132, z = −5,2** · perde |
+| B · alvo de chunk 1.200 | 20,8% | **54,4%** | **0,299** | **0,331** | 29,8% | 178/165, z = 0,7 · **empate** |
+
+**P-1 fecha por qualidade, e a conta de custo não chega a ser feita.** As 768 dimensões perdem, e **não é o
+índice**: comparando as duas buscas *exatas*, com o HNSW fora da jogada dos dois lados, são 43,7% contra
+48,5% de recall@20. O modelo maior **traz menos** — "em qualquer posição lida" dá 66,6% contra 71,5%. As
+2,5× de placa (3 h 23 contra 1 h 21) e 2,2× de espaço viraram irrelevantes, e `e5-large` sai junto: não é
+decepção do menor, é ausência de gradiente na família.
+
+**O prefixo de [D-002](DECISOES.md) se paga, e o mecanismo apareceu numa coluna que ninguém tinha olhado.**
+Sem prefixo a perna vetorial devolve **250 acórdãos distintos** nos 300 trechos lidos, contra 185 com — o
+prefixo é texto *compartilhado entre os chunks do mesmo acórdão*, então induz semelhança intradocumento e
+concentra a lista. É a mesma força que produz o viés de acórdão grande da etapa 6, agora com número dos
+dois lados.
+
+**O alvo menor é empate que cobra caro, e a pendência da truncagem fecha com ele.** Derrubar a truncagem de
+**43,4% para 1,4%** dos chunks não move o recall de acórdão (z = 0,7), piora o de trecho e custa 1,67× de
+chunks, 1,67× de placa, 1,68× de índice e **8× de latência na perna lexical**. E o empate é a soma de dois
+efeitos opostos: a lexical **melhora** (39,7% → 42,3%, com 1,81× mais candidatos no ranqueamento) e a
+vetorial **piora** (46,9% → 46,1%, com os mesmos 300 trechos cobrindo 166 acórdãos em vez de 185).
+
+**O que de fato mudou na fase é um número que ninguém estava procurando: o `k` do RRF, de 60 para 200.**
+Ganha em MRR, nDCG@10, recall@20 (52,5% → 53,8%) e recall de trecho (33,5% → 35,5%), a custo zero, e nos
+**três** braços medidos independentemente (z = −3,2, −4,1 e −3,7). A etapa 7 tinha `k` 200 na grade e não o
+isolou porque a regra compara o padrão só com o **argmax global** — que era `w 3 · k 500`, um empate em MRR
+que perdia recall. A saída foi mudar o padrão, não a regra: mexer no critério de seleção pede medição
+própria.
+
+**A armadilha que §13 previa já era bug, não risco.** `./teiu embeddar --sem-prefixo` existia desde a etapa
+6 e escrevia sob o mesmo rótulo de modelo contra os mesmos `chunk_id` — dois experimentos no mesmo espaço
+vetorial, sem sintoma, escondido por ninguém ter usado a opção. A correção não foi checagem, foi coluna:
+`versao_pipeline` e `com_prefixo` em `chunk_embeddings_*`, com **chave estrangeira composta**. E a
+invariante "vetores de uma versão só", que varria 1,2 milhão de linhas para achar a mistura *depois do
+fato*, virou consulta de catálogo. Custo do conserto: 23 s de migração e 2 min 58 s de reconstrução do
+índice, que saiu com os mesmos 1.331 MB.
+
+Testes: **221 passando** (206 mais 15). `./teiu verificar` roda 17 invariantes e passou com **as duas
+versões de chunking e as três variantes de embedding vivas ao mesmo tempo** — que é a primeira vez que esse
+estado existe neste banco.
+
+## Onde parou (leva anterior, 2026-08-17 23:54)
 
 **Etapa 7 da Fase 2 concluída — a busca híbrida existe, bate as duas pernas e bate o teto do modelo.**
 Módulo [`src/teiu/fusao.py`](../src/teiu/fusao.py) e os comandos `./teiu avaliar --fundir` e
@@ -428,7 +483,12 @@ plano de desenvolvimento ganhou caixas de progresso por fase.
 - ~~Etapa 7 — fusão RRF (P-6) e a varredura de pesos, `k` e `ef_search`~~ — concluída em 2026-08-17:
   **MRR 0,296 e recall@20 de 52,5%**, batendo a melhor perna sozinha e o teto do modelo. Os pesos de P-6
   sobreviveram à varredura ([D-034](DECISOES.md)).
-- **Etapa 8 — repetir 6 e 7 com 768 dimensões e com um alvo de chunk menor.** ~3 h por volta, e é ela que
+- ~~Etapa 8 — repetir 6 e 7 com 768 dimensões, com um alvo de chunk menor e sem prefixo~~ — concluída em
+  2026-08-19: **os três braços perdem ou empatam** com a configuração que a fase já tinha, e o que mudou
+  foi o `k` do RRF, de 60 para 200 ([D-035](DECISOES.md)). A armadilha que o texto abaixo antecipava era
+  bug vivo, não risco futuro, e foi consertada com coluna e chave estrangeira em vez de checagem
+  (migrações 006 e 007).
+- ~~Etapa 8 — o planejamento original, mantido para leitura:~~ ~3 h por volta, e é ela que
   fecha P-1, [D-002](DECISOES.md) e [D-019](DECISOES.md) com números. **A comparação já tem forma**: é a
   mesma varredura, sobre listas recuperadas do mesmo jeito, e o material da etapa 7
   (`relatorios/fase2-fusao-20260817-2244.jsonl`) é o termo de comparação — `--varrer` reemite os números
@@ -436,9 +496,13 @@ plano de desenvolvimento ganhou caixas de progresso por fase.
   chunking vivas ao mesmo tempo, embeddadas sob o mesmo rótulo de modelo, dividiriam o mesmo espaço
   vetorial e o mesmo índice sem sintoma nenhum. `./teiu verificar` reprova isso desde a etapa 6; o rótulo
   do modelo vai precisar carregar a versão de chunking.
-- Depois: a etapa 9 (filtros e `EXPLAIN ANALYZE` das combinações, P-7) e a etapa 10 (API e paginação). A
-  fusão já está pronta para receber filtro dentro de cada perna, que é o que P-7 exige — nenhuma das duas
-  pernas conhece a outra.
+- **Etapa 9 — filtros e `EXPLAIN ANALYZE` das combinações (P-7).** É a próxima. A fusão já está pronta
+  para receber filtro dentro de cada perna, que é o que P-7 exige — nenhuma das duas pernas conhece a
+  outra. Antes de começar, vale liberar as três variantes perdedoras da etapa 8 (~11 GB entre tabelas e
+  índices): `DELETE ... WHERE` mais `DROP INDEX` para as vetoriais e `./teiu chunkar --refazer` para o
+  alvo de 1.200. Os materiais gravados em `relatorios/` permitem qualquer recorte novo sobre elas sem
+  remedi-las.
+- Depois: a etapa 10 (API, paginação e a avaliação final).
 
 ## Pendências abertas
 
@@ -451,6 +515,12 @@ plano de desenvolvimento ganhou caixas de progresso por fase.
   ([plano-fase-2.md §2.5](plano-fase-2.md)): **3,81 caracteres por token**, 484 tokens por chunk, e
   9,32 chunks/s em CPU com modelo de 384 dimensões. A estimativa antiga de 3,5 estava 8% baixa. A caixa da
   Fase 0 continua marcada como estava; não mexi na marcação de fase fechada.
+- ~~40,3% dos chunks passam de 512 tokens e são truncados pelo modelo~~ — **resolvido em 2026-08-19**
+  ([D-035](DECISOES.md)): a etapa 8 rechunkou o corpus com alvo 1.200 e teto 1.800, o que derruba a
+  truncagem para **1,4%**, e mediu. **O recall de acórdão não se mexeu** (empate pareado, z = 0,7), o de
+  trecho piorou, e a versão nova custa 1,67× de chunks e 8× de latência na perna lexical. A assimetria
+  entre as pernas existe e é pequena demais para aparecer no resultado. O texto original da pendência
+  segue abaixo, porque o raciocínio dela é que gerou a medição:
 - **40,3% dos chunks passam de 512 tokens e são truncados pelo modelo — mas isso custa 4,4% dos tokens**,
   medido na etapa 5 ([D-032](DECISOES.md)). O texto além do corte continua visível para a perna lexical e
   some para a vetorial, e a fusão herdaria a assimetria sem reportar. **O que mudou é o tamanho dela**: a
@@ -504,11 +574,35 @@ plano de desenvolvimento ganhou caixas de progresso por fase.
   **não** resolveu: a fusão herda o viés das duas pernas, e P-6 continua ordenando acórdão pelo melhor
   chunk, nunca pela soma, que é a única defesa que existe hoje. Normalizar por tamanho continua candidato,
   e não foi medido.
+- ~~A etapa 8 vai ter duas versões de chunking vivas, e elas não podem dividir o mesmo rótulo de modelo~~ —
+  **resolvido em 2026-08-19** ([D-035](DECISOES.md)), e era pior do que a pendência dizia: não era risco
+  futuro, era bug vivo desde a etapa 6, porque `./teiu embeddar --sem-prefixo` já escrevia sob o mesmo
+  rótulo contra os mesmos `chunk_id`. `chunk_embeddings_*` ganhou `versao_pipeline` e `com_prefixo` com
+  **chave estrangeira composta** (migração 006), e índice parcial que não isola a variante é derrubado
+  (migração 007) e reprovado por `./teiu verificar`. O texto original:
 - **A etapa 8 vai ter duas versões de chunking vivas, e elas não podem dividir o mesmo rótulo de modelo.**
   A tabela de embeddings não tem coluna de versão — o `chunk_id` já é de uma versão só —, mas duas versões
   embeddadas sob o mesmo `modelo` cairiam no mesmo espaço vetorial e no mesmo índice HNSW, e metade dos
   vizinhos de qualquer consulta viria do experimento errado, sem sintoma. `./teiu verificar` reprova a
   mistura desde a etapa 6; o que falta decidir é como o rótulo carrega a versão.
+- **`relatorios/` está no `.gitignore`, e é lá que mora tudo que a fase mediu.** São os relatórios de cada
+  etapa e, o que pesa mais, os **materiais de fusão** (`.jsonl`, ~15 MB cada) — o artefato que a etapa 7
+  inventou justamente para que revarrer não custasse outra passada de banco. Sem eles, reproduzir qualquer
+  número da fase exige remedir: 40 min por braço na etapa 8, mais de uma hora nas etapas 4 e 6. Eles
+  existem em um disco só, e o WSL reiniciou duas vezes durante a etapa 8. Versionar o diretório inteiro é
+  ruim (são ~60 MB e crescem), mas os materiais e os `.csv/.json` de execução são a memória experimental do
+  projeto e hoje não têm cópia. Decidir: versionar só os materiais, ou copiá-los para fora da máquina.
+- **A regra de seleção da varredura compara o padrão só com o argmax global, e a tolerância dela mede só
+  MRR.** Foi o que escondeu o `k` 200 na etapa 7 ([D-035](DECISOES.md)): o argmax era `w 3 · k 500`, que
+  empatava em MRR e perdia recall, a regra manteve o padrão corretamente *segundo o que ela olha*, e o
+  ponto `w 1 · k 200` — que domina o padrão em **todas** as métricas — nunca foi isolado. A etapa 8 mudou
+  o padrão em vez da regra, porque mexer no critério de seleção pede medição própria. Fica aberto: uma
+  regra que também procurasse pontos que dominam o padrão acharia isto sozinha.
+- **Sobrou ~11 GB de experimento perdedor no banco** — 768 dimensões (2.335 MB de tabela mais 2.329 de
+  índice), sem prefixo (1.038 mais 1.253) e o chunking de 1.200 (2.038.602 chunks mais tabela e índice).
+  Não atrapalha nada além de page cache, e é justamente page cache que a fase mede. Descartar é
+  `DELETE ... WHERE` mais `DROP INDEX` mais `./teiu chunkar --refazer`; os materiais em `relatorios/`
+  guardam o que foi medido.
 - **O conjunto de avaliação é feito de enunciados, e enunciado não é consulta de gente.** Ele é texto
   editorial denso, com muito termo raro; a consulta digitada tem poucos, e cai em caminhos da seleção que
   as 120 teses da sondagem nunca exercitaram — foi assim que um caminho de 15,4 s passou pela grade

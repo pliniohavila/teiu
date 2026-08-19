@@ -28,8 +28,22 @@ MAXIMO = 2600
 SOBREPOR = 1
 
 
-def versao(alvo: int = ALVO, sobrepor: int = SOBREPOR) -> str:
-    return f"{ALGORITMO}-a{alvo}-s{sobrepor}"
+def versao(
+    alvo: int = ALVO, sobrepor: int = SOBREPOR, maximo: int = MAXIMO
+) -> str:
+    """O rótulo da versão de chunking, que é a chave de `versao_pipeline`.
+
+    `maximo` entra **só quando difere do padrão**, e isso é deliberado. O teto é
+    o que decide a truncagem do modelo — um chunk de 2.600 caracteres passa dos
+    512 tokens do E5 por construção, e é ele, não o alvo, que a etapa 8 mexe
+    para medir [D-019](../../docs/DECISOES.md). Mas o rótulo `c2-a1800-s1` está
+    carimbado em 1,2 milhão de linhas, em `lexema_df` e em todos os relatórios
+    da fase; reescrevê-lo para ganhar um `-m2600` que nunca variou tornaria
+    incomparável tudo que já foi medido. Então o padrão fica mudo e a exceção
+    fala: `c2-a1200-m1800-s1`.
+    """
+    teto = f"-m{maximo}" if maximo != MAXIMO else ""
+    return f"{ALGORITMO}-a{alvo}{teto}-s{sobrepor}"
 
 
 _PARAGRAFO = re.compile(r"\n{2,}")

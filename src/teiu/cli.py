@@ -29,7 +29,8 @@ from pathlib import Path
 from . import (atualizacao, avaliacao, avaliar, busca_lexical, busca_vetorial,
                fusao,
                chunking, config, db, download, embeddar, embedding, gold,
-               indexacao, ingestao, manifesto, medicao, verificacao)
+               indexacao, ingestao, manifesto, medicao, metricas,
+               verificacao)
 
 
 # ---------------------------------------------------------------- utilidades
@@ -50,8 +51,25 @@ def _registrar_manifesto(conn, arquivos) -> None:
     conn.commit()
 
 
+def _variante_de(args, versao: str | None = None):
+    """A variante de embedding pedida na linha de comando.
+
+    Um lugar só, para os cinco comandos que a constroem: o que distingue um
+    experimento de outro é modelo + versão de chunking + prefixo (etapa 8), e
+    montar isso à mão em cada comando é como dois deles acabam apontando para
+    espaços vetoriais diferentes achando que apontam para o mesmo.
+    """
+    return embedding.Variante(
+        getattr(args, "modelo", None) or config.MODELO_EMBEDDING,
+        versao or _versao_de(args),
+        com_prefixo=not getattr(args, "sem_prefixo", False),
+    )
+
+
 def _versao_de(args) -> str:
-    return getattr(args, "versao", None) or chunking.versao(args.alvo, args.sobrepor)
+    return getattr(args, "versao", None) or chunking.versao(
+        args.alvo, args.sobrepor, getattr(args, "maximo", chunking.MAXIMO)
+    )
 
 
 def _carregar(conn, arquivo, forcar_download: bool, carregador=None):
@@ -218,7 +236,108 @@ def cmd_construir(args) -> int:
     return 0
 
 
+# Chunks por segundo medidos na etapa 6, com o modelo de 384 dimensões na placa
+# (1.195.698 chunks em 1 h 21 min). Serve para a simulação projetar horas a
+# partir de chunks; o número não é do modelo de 768, e por isso ele é argumento.
+TAXA_MEDIDA = 243.7
+
+
+def _alvos_simulados(texto: str) -> list[tuple[int, int]]:
+    """`"1800,1200:1800"` vira `[(1800, 2600), (1200, 1800)]`.
+
+    O teto é opcional e, quando omitido, sai do padrão de D-019 na mesma
+    proporção do alvo (2.600/1.800 = 1,44). É o teto, e não o alvo, que decide a
+    truncagem: um chunk pode chegar ao máximo sempre que um bloco sozinho
+    estoura o alvo, e é lá que estão os chunks que passam de 512 tokens.
+    """
+    razao = chunking.MAXIMO / chunking.ALVO
+    saida: list[tuple[int, int]] = []
+    for pedaco in str(texto).split(","):
+        pedaco = pedaco.strip()
+        if not pedaco:
+            continue
+        alvo, _, maximo = pedaco.partition(":")
+        saida.append((int(alvo), int(maximo) if maximo else round(int(alvo) * razao)))
+    return saida
+
+
+def _simular_alvos(args) -> int:
+    """A medição que escolhe o alvo da etapa 8, antes de gastar GPU nenhuma.
+
+    D-019 fixou 1.800 caracteres olhando a distribuição de parágrafos, sem
+    tokenizador — o modelo ainda não existia. §2.5 mediu depois que 40,3% dos
+    chunks passam dos 512 tokens do E5, e a etapa 5 mediu que isso custa 4,4%
+    dos tokens. O que nunca foi medido é o outro lado da conta: **quanto um alvo
+    menor custaria em chunks** — que é tempo de placa, espaço de tabela e
+    diluição do pool de leitura — e **quanto de truncagem ele compraria de
+    volta**. Esta simulação chunka seções reais nos alvos candidatos e passa o
+    resultado pelo tokenizador do próprio modelo, que é a única régua que vale.
+
+    Nada é escrito no banco: é leitura de amostra mais CPU.
+    """
+    nome = args.modelo or config.MODELO_EMBEDDING
+    if nome not in embedding.MODELOS:
+        print(f"erro: modelo desconhecido: {nome!r}", file=sys.stderr)
+        return 1
+    candidatos = _alvos_simulados(args.simular)
+    if not candidatos:
+        print("erro: nenhum alvo em --simular", file=sys.stderr)
+        return 1
+
+    embeddador = embedding.criar(nome, dispositivo=args.dispositivo)
+    with db.conectar() as conn:
+        secoes = indexacao.amostra_de_secoes(conn, args.amostra)
+        no_corpus = embedding.chunks_a_embeddar(conn, _versao_de(args))
+    if not secoes:
+        print("erro: nenhuma seção no banco", file=sys.stderr)
+        return 1
+
+    caracteres = sum(len(s.texto) for s in secoes)
+    linhas = [
+        f"SIMULAÇÃO DE ALVO DE CHUNK — {len(secoes):,} seções, "
+        f"{caracteres / 1e6:,.1f} mi de caracteres",
+        f"{nome}, limite de {embedding.MODELOS[nome].limite_tokens} tokens; "
+        f"o texto medido é o que vai para o modelo, com prefixo contextual",
+        "-" * 78,
+        f"{'alvo':>6} {'máx':>6} | {'chunks':>8} {'×base':>7} | "
+        f"{'mediana':>8} {'p95':>6} {'máx':>6} | {'>lim':>6} {'perdido':>8} | "
+        f"{'no corpus':>10} {'horas':>6}",
+    ]
+    base = None
+    medidas = []
+    for alvo, maximo in candidatos:
+        textos = indexacao.simular(
+            secoes, alvo=alvo, minimo=args.minimo, maximo=maximo,
+            sobrepor=args.sobrepor, com_prefixo=not args.sem_prefixo,
+        )
+        contagens = sorted(embeddador.tokens(textos))
+        tokens = embedding.medir_tokens(embeddador, textos)
+        base = base or len(textos)
+        projetados = round(no_corpus * len(textos) / base) if base else 0
+        medidas.append((alvo, maximo, len(textos), tokens, projetados))
+        linhas.append(
+            f"{alvo:>6} {maximo:>6} | {len(textos):>8,} {len(textos)/base:>6.2f}× | "
+            f"{tokens.mediana:>8,} {metricas.percentil(contagens, 0.95):>6,.0f} "
+            f"{tokens.maximo:>6,} | {tokens.truncados:>5.1%} {tokens.perdidos:>7.1%} | "
+            f"{projetados/1e6:>9,.2f}mi {projetados/args.taxa/3600:>5.2f}h"
+        )
+    linhas += [
+        "-" * 78,
+        f"  × base ..... chunks relativos ao primeiro candidato da lista",
+        f"  >lim ....... fração de chunks que o modelo trunca",
+        f"  perdido .... fração dos tokens da amostra que fica além do corte",
+        f"  horas ...... a {args.taxa:,.1f} chunks/s — a taxa medida na etapa 6 em "
+        f"384 dimensões,\n               não a deste modelo se ele for outro",
+    ]
+    texto = "\n".join(linhas)
+    print(texto)
+    _salvar_relatorio(texto, "fase2-alvos")
+    return 0
+
+
 def cmd_chunkar(args) -> int:
+    if getattr(args, "simular", None):
+        return _simular_alvos(args)
     versao = _versao_de(args)
     if args.refazer:
         with db.conectar() as conn:
@@ -451,32 +570,36 @@ def cmd_buscar_vetorial(args) -> int:
     achou em dois minutos. Uma perna que só é exercitada por 2.423 enunciados de
     gabarito tem o mesmo ponto cego.
     """
-    versao = _versao_de(args)
-    nome = args.modelo or config.MODELO_EMBEDDING
+    try:
+        variante = _variante_de(args)
+    except ValueError as exc:
+        print(f"erro: {exc}", file=sys.stderr)
+        return 1
+    nome = variante.modelo
     embeddador = _embeddador_aquecido(nome, args.dispositivo)
     with db.conectar() as conn:
-        indice = busca_vetorial.existe_indice(conn, nome)
-        vetores = busca_vetorial.quantos_vetores(conn, nome)
+        indice = busca_vetorial.existe_indice(conn, variante)
+        vetores = busca_vetorial.quantos_vetores(conn, variante)
         if not vetores:
-            print(f"erro: nenhum vetor de {nome} no banco — rode `./teiu embeddar`",
-                  file=sys.stderr)
+            print(f"erro: nenhum vetor de {variante.rotulo} no banco — rode "
+                  "`./teiu embeddar`", file=sys.stderr)
             return 1
         if not indice:
             print("!! sem índice HNSW: a busca varre a tabela inteira. O resultado\n"
                   "   é o vizinho exato, e a latência não é a do sistema.\n"
                   "   Rode `./teiu indexar`.\n")
         busca = busca_vetorial.buscar(
-            conn, args.consulta, embeddador=embeddador, versao=versao,
-            modelo=nome, k=args.k, ef_search=args.ef_search, com_texto=True,
+            conn, args.consulta, embeddador=embeddador, variante=variante,
+            k=args.k, ef_search=args.ef_search, com_texto=True,
         )
         acordaos = _acordaos_de(conn, busca.trechos)
 
-    print(f"{nome} · {vetores:,} vetores · "
+    print(f"{variante.rotulo} · {vetores:,} vetores · "
           f"índice {indice or 'AUSENTE'} · ef_search {busca.ef_search}")
     print(f"\n{len(busca.trechos)} trechos de {len(busca.acordaos)} acórdãos "
           f"em {busca.segundos:,.3f}s de banco "
           f"(+ {busca.segundos_embedding * 1000:,.1f} ms para embeddar a consulta"
-          f"{f'; {busca.descartados} de outra versão de chunking' if busca.descartados else ''})\n")
+          f"{f'; {busca.descartados} vizinhos sem trecho' if busca.descartados else ''})\n")
     _imprimir_trechos(busca.trechos, acordaos)
     return 0
 
@@ -681,32 +804,26 @@ def _avaliar_vetorial(args, versao: str) -> int:
     **não** é comparável entre as duas é latência: são duas tardes e dois estados
     de cache, e o relatório diz isso na linha da rodada relida.
     """
-    nome = args.modelo or config.MODELO_EMBEDDING
-    if nome not in embedding.MODELOS:
-        print(f"erro: modelo desconhecido: {nome!r}", file=sys.stderr)
+    try:
+        variante = _variante_de(args, versao)
+    except ValueError as exc:
+        print(f"erro: {exc}", file=sys.stderr)
         return 1
+    nome = variante.modelo
 
-    # Cada arquivo contribui com a **primeira** rodada dele, que é a de
+    # Cada execução contribui com a **primeira** rodada dela, que é a de
     # referência daquele relatório: a execução da etapa 4 gravou duas
     # configurações lexicais, e a régua é a A (D-031). Trazer as duas encheria a
     # tabela com uma comparação que já foi feita e publicada.
-    relidas: list = []
-    for pedaco in (args.contra or "").split(","):
-        if not pedaco.strip():
-            continue
-        caminho = Path(pedaco.strip())
-        if not caminho.is_absolute():
-            caminho = config.RAIZ / caminho
-        do_arquivo, _ = avaliar.carregar_execucao(caminho)
-        relidas += do_arquivo[:1]
+    relidas = _rodadas_de_contra(args.contra)
 
     embeddador = _embeddador_aquecido(nome, args.dispositivo)
     with db.conectar() as conn:
-        vetores = busca_vetorial.quantos_vetores(conn, nome)
+        vetores = busca_vetorial.quantos_vetores(conn, variante)
         no_recorte = embedding.chunks_a_embeddar(conn, versao)
         if not vetores:
-            print(f"erro: nenhum vetor de {nome} no banco — rode `./teiu embeddar` "
-                  "(etapa 6)", file=sys.stderr)
+            print(f"erro: nenhum vetor de {variante.rotulo} no banco — rode "
+                  "`./teiu embeddar` (etapa 6)", file=sys.stderr)
             return 1
         if vetores < no_recorte:
             print(f"!! cobertura incompleta: {vetores:,} vetores de {no_recorte:,} "
@@ -717,9 +834,10 @@ def _avaliar_vetorial(args, versao: str) -> int:
         # é exata — outro experimento, com outro nome na tabela de resultados. É
         # o que permite as duas rodadas conviverem num relatório só e a diferença
         # entre elas ser lida como "o que o HNSW custa".
-        indice = busca_vetorial.existe_indice(conn, nome) or ""
+        indice = busca_vetorial.existe_indice(conn, variante) or ""
         configuracao = busca_vetorial.Configuracao(
-            modelo=nome,
+            modelo=nome, versao=variante.versao,
+            com_prefixo=variante.com_prefixo,
             # O efetivo, não o pedido: com profundidade 300 e `--ef-search 100`,
             # quem rodou foi 300, e é 300 que tem de ficar gravado na execução.
             ef_search=busca_vetorial.ef_efetivo(
@@ -741,7 +859,7 @@ def _avaliar_vetorial(args, versao: str) -> int:
         com_gold = sum(1 for c in conjunto if c.tem_gold)
         print(f"{len(conjunto):,} consultas de {total:,} teses do recorte "
               f"({com_gold:,} com gold de trecho), perna vetorial, "
-              f"{nome}, ef_search {configuracao.ef_search}, versão {versao}\n",
+              f"{variante.rotulo}, ef_search {configuracao.ef_search}\n",
               flush=True)
 
         aquecidas = avaliar.aquecer(
@@ -789,8 +907,16 @@ def _ef_searches(texto: str) -> list[tuple[int, bool]]:
     return saida or [(busca_vetorial.EF_SEARCH, False)]
 
 
-def _nome_da_perna(ef_search: int, exata: bool) -> str:
-    return "vetorial exata" if exata else f"vetorial ef {ef_search}"
+def _nome_da_perna(configuracao, exata: bool) -> str:
+    """O nome de uma perna vetorial **dentro do material**.
+
+    Carrega a variante desde a etapa 8, e isso não é cosmético: o nome é a chave
+    pela qual a fusão pede a lista daquela perna, e é por ele que o relatório
+    junta duas pernas de materiais diferentes. Duas variantes chamadas
+    `vetorial ef 1000` seriam a mesma perna para todo o resto do código.
+    """
+    fim = "exata" if exata else f"ef {configuracao.ef_search}"
+    return f"vetorial {configuracao.variante.tag} {fim}"
 
 
 def _grade_da_varredura(args) -> tuple[tuple[float, ...], tuple[int, ...]]:
@@ -801,8 +927,79 @@ def _grade_da_varredura(args) -> tuple[tuple[float, ...], tuple[int, ...]]:
     return razoes, ks
 
 
+def _rodadas_de_contra(caminhos: str | None, conjunto=None) -> list:
+    """As rodadas já gravadas contra as quais esta etapa se compara.
+
+    Dois formatos, e a diferença importa. Um `.csv/.json` é uma **execução**:
+    guarda a posição do ouro por consulta, que basta para McNemar e não basta
+    para fundir nada — dela entra a primeira rodada, que é a de referência
+    daquele relatório. Um `.jsonl` é um **material** de fusão: guarda as listas,
+    e dele entram a fusão vencedora e as pernas que a compõem, remontadas sem
+    tocar no banco.
+
+    É este segundo caminho que a etapa 8 usa: o material da etapa 7 é o termo de
+    comparação de toda variante nova, e reemiti-lo custa segundos de CPU em vez
+    de mais uma passada de banco de meia hora.
+    """
+    saida: list = []
+    for pedaco in (caminhos or "").split(","):
+        if not pedaco.strip():
+            continue
+        caminho = Path(pedaco.strip())
+        if not caminho.is_absolute():
+            caminho = config.RAIZ / caminho
+        if caminho.suffix == ".jsonl" or (caminho.with_suffix(".jsonl").is_file()
+                                          and not caminho.suffix):
+            saida += _rodadas_do_material(
+                fusao.carregar(caminho.with_suffix(".jsonl")))
+        else:
+            do_arquivo, _ = avaliar.carregar_execucao(caminho)
+            saida += do_arquivo[:1]
+    if conjunto is not None:
+        saida = [r for r in saida if _pareavel(r, conjunto)]
+    return saida
+
+
+def _rodadas_do_material(material, k: int = busca_lexical.K):
+    """A fusão adotada e as pernas de um material gravado, sem banco.
+
+    **O ponto padrão de P-6, e não o argmax de uma varredura nova.** A etapa 7
+    varreu 350 pontos para descobrir que a superfície satura — 24 dos 70 pontos
+    da grade empatam dentro de 0,01 de MRR — e a regra que ficou no código é que
+    o padrão vence o argmax quando eles empatam. Rodar a grade inteira de novo
+    aqui custaria minutos de CPU por material relido para reencontrar a mesma
+    resposta; e, pior, compararia a variante nova contra um argmax que a etapa
+    de origem não adotou. O que se relê é a configuração que aquela etapa
+    publicou.
+
+    Entre as pernas vetoriais do material, ganha a de melhor MRR **com índice**:
+    a busca exata é teto de referência, não configuração servível.
+    """
+    lexical = material.lexicais()[0]
+    pontos = [
+        fusao.varrer(material, lexical, vetorial, (1.0,), (fusao.K_RRF,), k)[0]
+        for vetorial in material.vetoriais()
+    ]
+    com_indice = [p for p in pontos
+                  if not fusao.configuracao_da_perna(material, p.vetorial).exata]
+    escolhido = fusao.melhor(com_indice or pontos, "mrr", k)
+    # A fusão adotada e as **duas pernas dela** — não as cinco `ef_search` que o
+    # material guarda. A varredura de `ef_search` é resultado da etapa 7 e já
+    # está publicada; repeti-la em toda tabela desta etapa encheria a comparação
+    # com sete linhas de contexto para três de conteúdo.
+    rodadas = [
+        fusao.rodada(material, escolhido.configuracao),
+        fusao.rodada_de_perna(material, lexical),
+        fusao.rodada_de_perna(material, escolhido.vetorial),
+    ]
+    nome_do_arquivo = material.meta.get("arquivo", "material")
+    for rodada in rodadas:
+        rodada.de_arquivo = nome_do_arquivo
+    return rodadas
+
+
 def _relatorio_da_fusao(conn, material, k, profundidade, ano_inicial, total,
-                        aquecidas, razoes, ks):
+                        aquecidas, razoes, ks, extras=()):
     """A varredura, as pernas sozinhas e a fusão vencedora — um relatório só.
 
     As três configurações que §11 exige lado a lado saem **da mesma passada de
@@ -825,7 +1022,7 @@ def _relatorio_da_fusao(conn, material, k, profundidade, ano_inicial, total,
     com_indice = [p for p in pontos
                   if not fusao.configuracao_da_perna(material, p.vetorial).exata]
     escolhido, campeao = fusao.escolher(com_indice or pontos, "mrr", k)
-    rodadas = [fusao.rodada(material, escolhido.configuracao)]
+    rodadas: list = [fusao.rodada(material, escolhido.configuracao)]
     if escolhido is not campeao:
         # O argmax entra como linha própria, e não como nota de rodapé: é o
         # McNemar entre ele e o escolhido que mostra se a regra de "não trocar o
@@ -835,6 +1032,12 @@ def _relatorio_da_fusao(conn, material, k, profundidade, ano_inicial, total,
     rodadas += [fusao.rodada_de_perna(material, lexical)] + [
         fusao.rodada_de_perna(material, nome) for nome in material.vetoriais()
     ]
+    # As rodadas relidas entram **depois** das desta passada, e marcadas: a
+    # primeira linha da tabela é sempre a rodada da etapa corrente, e é contra
+    # ela que o McNemar de §11 pareia as outras. Como as consultas são as mesmas
+    # e na mesma ordem — `casos()` ordena por `md5(chave_origem)`, que não
+    # depende de chunking nem de modelo —, o pareamento vale entre variantes.
+    rodadas += list(extras)
     texto = avaliar.relatorio(
         conn, rodadas, material.meta.get("versao", ""), k=k,
         profundidade=profundidade, ano_inicial=ano_inicial, total_recorte=total,
@@ -855,10 +1058,12 @@ def _avaliar_fundir(args, versao: str) -> int:
     varredura no caminho. Depois disso, milhares de combinações custam segundos —
     e `--varrer` as refaz de graça, sem banco.
     """
-    nome = args.modelo or config.MODELO_EMBEDDING
-    if nome not in embedding.MODELOS:
-        print(f"erro: modelo desconhecido: {nome!r}", file=sys.stderr)
+    try:
+        variante = _variante_de(args, versao)
+    except ValueError as exc:
+        print(f"erro: {exc}", file=sys.stderr)
         return 1
+    nome = variante.modelo
     razoes, ks = _grade_da_varredura(args)
     pedidas = _ef_searches(args.ef_search)
 
@@ -868,12 +1073,12 @@ def _avaliar_fundir(args, versao: str) -> int:
             print("erro: lexema_df vazia para esta versão — rode "
                   "`./teiu lexemas --recalcular`", file=sys.stderr)
             return 1
-        vetores = busca_vetorial.quantos_vetores(conn, nome)
+        vetores = busca_vetorial.quantos_vetores(conn, variante)
         if not vetores:
-            print(f"erro: nenhum vetor de {nome} no banco — rode `./teiu embeddar` "
-                  "(etapa 6)", file=sys.stderr)
+            print(f"erro: nenhum vetor de {variante.rotulo} no banco — rode "
+                  "`./teiu embeddar` (etapa 6)", file=sys.stderr)
             return 1
-        indice = busca_vetorial.existe_indice(conn, nome) or ""
+        indice = busca_vetorial.existe_indice(conn, variante) or ""
         if not indice and any(not exata for _, exata in pedidas):
             print("!! sem índice HNSW: toda perna vetorial desta rodada é exata,\n"
                   "   e o `ef_search` pedido não muda nada. Rode `./teiu indexar`.\n",
@@ -888,7 +1093,7 @@ def _avaliar_fundir(args, versao: str) -> int:
         com_gold = sum(1 for c in conjunto if c.tem_gold)
         print(f"{len(conjunto):,} consultas de {total:,} teses do recorte "
               f"({com_gold:,} com gold de trecho), fusão RRF, "
-              f"{1 + len(pedidas)} pernas, versão {versao}\n", flush=True)
+              f"{1 + len(pedidas)} pernas, {variante.rotulo}\n", flush=True)
 
         lexical = avaliar.GRADE[0]
         aquecidas = avaliar.aquecer(
@@ -920,12 +1125,13 @@ def _avaliar_fundir(args, versao: str) -> int:
         vistas: set = set()
         for ef_search, exata in pedidas:
             configuracao = busca_vetorial.Configuracao(
-                modelo=nome,
+                modelo=nome, versao=variante.versao,
+                com_prefixo=variante.com_prefixo,
                 ef_search=busca_vetorial.ef_efetivo(ef_search or args.profundidade,
                                                     args.profundidade),
                 indice="" if exata else indice,
             )
-            rotulo = _nome_da_perna(configuracao.ef_search, exata)
+            rotulo = _nome_da_perna(configuracao, exata)
             if rotulo in vistas:
                 # O piso de `ef_efetivo` faz 100 e 200 aterrissarem os dois em
                 # 300 quando a profundidade é 300. São a mesma perna, e medi-la
@@ -942,6 +1148,8 @@ def _avaliar_fundir(args, versao: str) -> int:
             )
             material.pernas.append({
                 "nome": rotulo, "perna": "vetorial", "modelo": nome,
+                "versao_chunking": variante.versao,
+                "com_prefixo": variante.com_prefixo,
                 "ef_search": configuracao.ef_search,
                 "indice": configuracao.indice,
                 "segundos": round(rodada.segundos, 3),
@@ -964,7 +1172,8 @@ def _avaliar_fundir(args, versao: str) -> int:
         )
         texto, rodadas = _relatorio_da_fusao(
             conn, material, args.k, args.profundidade, args.ano_inicial,
-            total, aquecidas, razoes, ks
+            total, aquecidas, razoes, ks,
+            extras=_rodadas_de_contra(args.contra, conjunto),
         )
 
     codigo = _fechar_avaliacao(texto, rodadas, args, versao, total, aquecidas)
@@ -999,6 +1208,7 @@ def _varrer(args) -> int:
             conn, material, meta.get("k", args.k),
             meta.get("profundidade", args.profundidade), meta.get("ano_inicial"),
             meta.get("total_recorte"), avaliar.Aquecimento(quantas=0), razoes, ks,
+            extras=_rodadas_de_contra(args.contra),
         )
     print(texto)
     _salvar_relatorio(texto, "fase2-avaliacao")
@@ -1098,11 +1308,12 @@ def cmd_embeddar(args) -> int:
     sai limpo; o segundo mata na hora.
     """
     versao = _versao_de(args)
-    nome = args.modelo or config.MODELO_EMBEDDING
-    if nome not in embedding.MODELOS:
-        print(f"erro: modelo desconhecido: {nome!r}. Conhecidos: "
-              f"{', '.join(sorted(embedding.MODELOS))}", file=sys.stderr)
+    try:
+        variante = _variante_de(args, versao)
+    except ValueError as exc:
+        print(f"erro: {exc}", file=sys.stderr)
         return 1
+    nome = variante.modelo
 
     try:
         dispositivo = embedding.escolher_dispositivo(args.dispositivo)
@@ -1117,14 +1328,14 @@ def cmd_embeddar(args) -> int:
         # segundo COPY morrer na chave primária.
         with atualizacao.trava_exclusiva(conn):
             if args.refazer:
-                removidos = embeddar.apagar(conn, nome, embedding.MODELOS[nome].dimensao)
+                removidos = embeddar.apagar(conn, variante)
                 print(f"  --refazer: {removidos:,} vetores apagados\n", flush=True)
 
             embeddador = embedding.criar(
                 nome, dispositivo=args.dispositivo, lote=args.lote
             )
-            print(f"{nome} em {dispositivo.nome} ({dispositivo.motivo}), "
-                  f"lote de {args.lote}, versão {versao}.")
+            print(f"{variante.rotulo} em {dispositivo.nome} "
+                  f"({dispositivo.motivo}), lote de {args.lote}.")
             print("  a primeira execução baixa os pesos do modelo.\n", flush=True)
 
             interrupcao = embeddar.Interrupcao(
@@ -1135,9 +1346,8 @@ def cmd_embeddar(args) -> int:
             try:
                 with embeddar.capturar_sigint(interrupcao):
                     resultado = embeddar.embeddar(
-                        conn, embeddador, versao, lote=args.lote_escrita,
-                        com_prefixo=not args.sem_prefixo, limite=args.limite,
-                        interrupcao=interrupcao,
+                        conn, embeddador, variante, lote=args.lote_escrita,
+                        limite=args.limite, interrupcao=interrupcao,
                     )
             except KeyboardInterrupt:
                 # O segundo Ctrl-C. A transação do lote em curso cai inteira e o
@@ -1149,12 +1359,9 @@ def cmd_embeddar(args) -> int:
 
             if resultado.escritos or resultado.ja_existiam:
                 resultado.ida_e_volta = embeddar.conferir_ida_e_volta(
-                    conn, embeddador, versao, com_prefixo=not args.sem_prefixo,
-                    quantos=args.conferir,
+                    conn, embeddador, variante, quantos=args.conferir,
                 )
-            cobertura = embeddar.cobertura(
-                conn, versao, nome, embedding.MODELOS[nome].dimensao
-            )
+            cobertura = embeddar.cobertura(conn, variante)
 
     texto = embeddar.relatorio(resultado, cobertura)
     print(texto)
@@ -1168,25 +1375,25 @@ def cmd_embeddar(args) -> int:
 
 def cmd_indexar(args) -> int:
     """O índice HNSW, com `maintenance_work_mem` elevado só nesta sessão."""
-    nome = args.modelo or config.MODELO_EMBEDDING
-    if nome not in embedding.MODELOS:
-        print(f"erro: modelo desconhecido: {nome!r}", file=sys.stderr)
+    try:
+        variante = _variante_de(args)
+    except ValueError as exc:
+        print(f"erro: {exc}", file=sys.stderr)
         return 1
-    dimensao = embedding.MODELOS[nome].dimensao
 
     with db.conectar() as conn:
         with atualizacao.trava_exclusiva(conn):
-            vetores = embeddar.ja_escritos(conn, nome, dimensao)
+            vetores = embeddar.ja_escritos(conn, variante)
             if not vetores:
-                print(f"erro: nenhum vetor de {nome} no banco — rode "
+                print(f"erro: nenhum vetor de {variante.rotulo} no banco — rode "
                       "`./teiu embeddar`", file=sys.stderr)
                 return 1
-            print(f"Indexando {vetores:,} vetores de {nome} — "
+            print(f"Indexando {vetores:,} vetores de {variante.rotulo} — "
                   f"{args.memoria} de maintenance_work_mem, "
-                  f"{args.workers} workers. São 10 a 30 minutos (§14).\n", flush=True)
+                  f"{args.workers} workers.\n", flush=True)
             try:
                 indice = embeddar.criar_indice(
-                    conn, nome, dimensao, m=args.m,
+                    conn, variante, m=args.m,
                     ef_construction=args.ef_construction, memoria=args.memoria,
                     workers=args.workers, refazer=args.refazer,
                 )
@@ -1252,6 +1459,18 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--ano", type=int, default=None)
     p.add_argument("--refazer", action="store_true",
                    help="apaga os chunks desta versão antes de gerar")
+    p.add_argument("--simular", default=None, metavar="ALVO[:MAX][,...]",
+                   help="não escreve nada: chunka uma amostra de seções nos alvos "
+                        "dados e mede a truncagem pelo tokenizador do modelo "
+                        "(etapa 8, D-019)")
+    p.add_argument("--amostra", type=int, default=1500,
+                   help="seções da amostra de --simular")
+    p.add_argument("--modelo", default=None, help="com --simular")
+    p.add_argument("--dispositivo", default=None, choices=["auto", "cuda", "cpu"])
+    p.add_argument("--sem-prefixo", action="store_true",
+                   help="com --simular: mede sem o prefixo contextual (D-002)")
+    p.add_argument("--taxa", type=float, default=TAXA_MEDIDA,
+                   help="chunks/s para projetar horas em --simular")
     _opcoes_de_chunking(p)
     p.set_defaults(func=cmd_chunkar)
 
@@ -1319,11 +1538,15 @@ def main(argv: list[str] | None = None) -> int:
                    help="valores de k do RRF a varrer; padrão: "
                         f"{','.join(str(k) for k in fusao.KS_RRF)}")
     p.add_argument("--contra", default=None, metavar="ARQUIVOS",
-                   help="com --so-vetorial: pareia com execuções gravadas (os "
-                        ".csv/.json, separados por vírgula) e aplica McNemar sem "
-                        "remedir. De cada arquivo entra a primeira rodada")
+                   help="pareia com rodadas já gravadas e aplica McNemar sem "
+                        "remedir: execuções (.csv/.json — entra a primeira "
+                        "rodada) ou materiais de fusão (.jsonl — entram a fusão "
+                        "vencedora e as pernas). Separados por vírgula. É como a "
+                        "etapa 8 compara variantes de embedding entre si")
     p.add_argument("--modelo", default=None,
-                   help=f"com --so-vetorial; padrão: {config.MODELO_EMBEDDING}")
+                   help=f"padrão: {config.MODELO_EMBEDDING}")
+    p.add_argument("--sem-prefixo", action="store_true",
+                   help="mede a variante embeddada sem prefixo contextual (D-002)")
     p.add_argument("--dispositivo", default=None, choices=["auto", "cuda", "cpu"])
     p.add_argument("--ef-search", default=str(busca_vetorial.EF_SEARCH),
                    metavar="N[,N...|exata]",
@@ -1398,6 +1621,8 @@ def main(argv: list[str] | None = None) -> int:
     p.set_defaults(func=cmd_embeddar)
 
     p = sub.add_parser("indexar", help="cria o índice HNSW sobre os vetores (§4)")
+    p.add_argument("--sem-prefixo", action="store_true",
+                   help="indexa a variante sem prefixo contextual (D-002)")
     p.add_argument("--modelo", default=None, help=f"padrão: {config.MODELO_EMBEDDING}")
     p.add_argument("--m", type=int, default=16)
     p.add_argument("--ef-construction", type=int, default=64)
@@ -1406,9 +1631,15 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--workers", type=int, default=4)
     p.add_argument("--refazer", action="store_true",
                    help="derruba o índice existente e constrói de novo")
+    # A versão de chunking entra no predicado do índice desde a etapa 8: sem
+    # estas opções, `./teiu indexar` construiria sempre sobre o alvo padrão,
+    # inclusive quando os vetores recém-escritos são de outro.
+    _opcoes_de_chunking(p)
     p.set_defaults(func=cmd_indexar)
 
     p = sub.add_parser("buscar", help="busca lexical pela linha de comando (P-5)")
+    p.add_argument("--sem-prefixo", action="store_true",
+                   help="com --vetorial: a variante sem prefixo contextual (D-002)")
     p.add_argument("consulta")
     p.add_argument("--vetorial", action="store_true",
                    help="usa a perna vetorial em vez da lexical (§7)")

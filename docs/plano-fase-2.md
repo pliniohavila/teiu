@@ -506,7 +506,7 @@ plano B com gatilho numérico, não como ideia solta.
 ### P-6 — Fusão RRF sobre chunks; agrupamento por acórdão só na apresentação
 
 ```
-rrf(c) = Σ_perna  peso_perna / (k + posicao_perna(c)),   k = 60
+rrf(c) = Σ_perna  peso_perna / (k + posicao_perna(c)),   k = 60 (medido na etapa 8: 200)
 ```
 
 A fusão opera sobre **chunks**, porque é o chunk que carrega os offsets de JUR07. O agrupamento por
@@ -966,6 +966,11 @@ inevitável:
 | redução de lote por falta de VRAM | o lote cai pela metade até caber, erro que não é de memória sobe intacto, e no mínimo desiste em vez de girar (§5) |
 | contrato da API | forma da resposta e presença de todos os campos da âncora, com o embeddador falso |
 | busca (com banco) | filtro reduz o conjunto; filtro sem consulta funciona; página 2 não repete a 1 |
+| **a variante do vetor** | *etapa 8*: o nome do índice separa as quatro variantes e cabe nos 63 caracteres do Postgres; versão de chunking estranha morre antes de virar predicado; e o predicado do índice é **a mesma string** que a busca usa — se divergirem, perde-se 1,3 GB de índice em silêncio, e o sintoma é "a perna vetorial ficou lenta", não um erro |
+| **o alvo do chunk** | *etapa 8*: o teto entra no rótulo da versão quando muda e fica mudo quando não; alvo menor produz mais chunks e nenhum passa do teto; a simulação mede o texto **com** prefixo, que é o que vai ao modelo |
+| **comparar dois braços** | *etapa 8*: um material gravado volta como rodadas marcadas `de_arquivo`; a perna vetorial de um material anterior à etapa 8 herda a variante do `meta` em vez de virar branco; e o que não viu as mesmas consultas na mesma ordem **não entra** na tabela |
+| **o rótulo na tabela** | *etapa 8*: cinco variantes cabem na coluna e continuam distinguíveis depois do corte. Duas linhas que truncam para a mesma string são piores do que uma tabela feia — e o corte escrito à mão em quatro lugares foi o que derrubou um relatório inteiro **depois** de a varredura ter rodado |
+| **as invariantes executam** | *etapa 8*: todo `%` de uma checagem de `./teiu verificar` é parâmetro ou está escapado. Uma checagem que morre ao executar só aparece no fim da varredura, com todas as outras já feitas |
 
 Três invariantes novas em `./teiu verificar`:
 
@@ -983,6 +988,16 @@ Três invariantes novas em `./teiu verificar`:
 > versões dividiriam o mesmo espaço vetorial e o mesmo índice sem sintoma) e **cobertura vetorial**
 > (quantos chunks do recorte estão sem vetor, **aviso**: rodada interrompida é estado legítimo, e o número
 > é exatamente o que `./teiu embeddar` vai retomar).
+>
+> **E a etapa 8 mostrou que a nº 2 estava certa pelo motivo errado.** A checagem "vetores de uma versão
+> só" varria 1,2 milhão de linhas para descobrir a mistura *depois* de ela ter estragado uma medição — e
+> nem cobria o caso que já existia, `--sem-prefixo` escrevendo sob o mesmo rótulo. A migração 006 pôs
+> `versao_pipeline` e `com_prefixo` na tabela de embeddings, com **chave estrangeira composta** contra
+> `(id, versao_pipeline)`: escrever a mistura deixou de ser possível. As duas invariantes que sobraram são
+> de catálogo e custam milissegundos — **variante presa ao chunk** (a amarra continua no lugar) e **índice
+> isola a variante** (nenhum HNSW parcial só em `modelo`, que continuaria válido e serviria vizinhos de
+> dois experimentos). O padrão é o de sempre nesta fase: quando dá para transformar uma checagem numa
+> restrição, transforma.
 >
 > E acrescentou uma conferência que não é do `verificar` porque exige o modelo: a **ida e volta** de
 > `./teiu embeddar`. Ela reembedda uma amostra do que acabou de ser escrito e confere que o vetor guardado
@@ -1103,7 +1118,7 @@ Dez etapas. A ordem continua sendo **o que se mede sem embedding vem antes** —
 | 5 | ✅ Serviço de embedding (P-2, P-11) + teste `fp16`×`fp32` | **258,5 chunks/s medidos no projeto, cosseno mínimo de 0,99999974 — e a truncagem custa 4,4% dos tokens, não 40% — §18** |
 | 6 | ✅ Embedding e índice, 384 dim, corpus inteiro | **1 h 21 min de embedding e 3 min de índice; a perna vetorial sozinha dá MRR 0,233 contra 0,137 da régua, e 0,263 sem índice — §18** |
 | 7 | ✅ Fusão + varredura de pesos, `k` e `ef_search` | **a fusão bate as duas pernas e o teto do modelo: MRR 0,296 contra 0,257 da melhor perna e 0,137 da régua; a varredura de pesos não achou o que ajustar, e `ef_search` 1000 recupera 4,1 dos 5,7 pontos que o índice custava — §18** |
-| 8 | Repetir 6 e 7 com 768 dim, e com um alvo de chunk menor | ~3 h por volta; fecha P-1, [D-002](DECISOES.md) e [D-019](DECISOES.md) com números |
+| 8 | ✅ Repetir 6 e 7 com 768 dim, com um alvo de chunk menor e sem prefixo | **os três braços perdem ou empatam com a configuração que a fase já tinha: 768 dim perde (z = −4,1), sem prefixo perde (z = −5,2), alvo 1.200 empata cobrando 1,67× de tudo. O que mudou foi o `k` do RRF, de 60 para 200 — §18** |
 | 9 | Filtros + `EXPLAIN ANALYZE` das combinações (P-7) | plano do Postgres conferido; decisão sobre desnormalizar |
 | 10 | API + paginação + avaliação final | o número da entrega |
 
@@ -1687,3 +1702,257 @@ corpus. A hipótese não foi isolada por experimento e fica como pendência aber
 *Fora do escopo, de propósito:* as 768 dimensões e o alvo de chunk menor (etapa 8), os filtros (etapa 9) e a
 API (etapa 10). A etapa 7 entrega a fusão, os pesos justificados por medição e o material que a etapa 8 vai
 reusar.
+
+---
+
+### Etapa 8 — 768 dimensões, alvo de chunk menor e o prefixo contextual ✅ *19/08/2026*
+
+Migrações [`006_embedding_variante.sql`](../migrations/006_embedding_variante.sql) e
+[`007_indice_por_variante.sql`](../migrations/007_indice_por_variante.sql), `embedding.Variante`, e o
+comando `./teiu chunkar --simular`.
+
+**O desenho: um fator por vez, contra a mesma linha de base.** A etapa tem três perguntas independentes — a
+dimensão do vetor (P-1), o alvo do chunk ([D-019](DECISOES.md#d-019)) e o prefixo contextual
+([D-002](DECISOES.md#d-002)) —, e o fatorial completo delas seriam oito rodadas de três horas. Cada braço
+muda **uma** coisa em relação à etapa 7, e o termo de comparação é sempre o material
+`relatorios/fase2-fusao-20260817-2244.jsonl`, reemitido sem tocar no banco. O que a etapa não responde, e
+diz que não responde: se dois ganhos se somam.
+
+| braço | o que muda | fecha |
+|---|---|---|
+| **A** | `multilingual-e5-base`, 768 dimensões | P-1 |
+| **C** | vetor sem o prefixo contextual | D-002, **do lado vetorial** |
+| **B** | alvo 1.200, teto 1.800 caracteres | D-019 |
+
+O braço C tem um limite que precisa ser dito: o prefixo entra no `tsvector` com peso B desde a Fase 1, e
+esta etapa **não** o tira de lá. Medir o outro lado exigiria rechunkar o corpus sem prefixo — outra versão
+de chunking, outro braço de três horas. O que C mede é o que o prefixo contribui para a perna vetorial, que
+é onde D-002 tinha o argumento mais forte a favor (a âncora de origem em cada chunk) e nenhuma medida.
+
+#### O bug que a etapa achou antes de medir qualquer coisa
+
+§13 previa que duas versões de chunking sob o mesmo rótulo de modelo dividiriam o mesmo espaço vetorial e o
+mesmo índice HNSW. Ao implementar, apareceu que isso **já valia** para uma opção existente:
+`./teiu embeddar --sem-prefixo` escrevia sob o mesmo `modelo`, contra os mesmos `chunk_id`, e nada no banco
+dizia que aqueles vetores eram de outro experimento. Não era risco da etapa 8; era defeito vivo desde a
+etapa 6, escondido por ninguém ter usado a opção.
+
+A correção não é uma checagem, é uma coluna. `chunk_embeddings_*` ganhou `versao_pipeline` e `com_prefixo`,
+e a chave estrangeira passou a ser **composta**, contra `(id, versao_pipeline)` de `acordao_chunks`: a
+mistura deixou de ser possível de escrever. As colunas ficam denormalizadas ali por uma razão decisiva —
+**o predicado de um índice parcial só enxerga colunas da própria tabela**, e sem elas não há como construir
+um HNSW que contenha um experimento e só ele.
+
+O outro lado da armadilha, que a chave estrangeira não cobre: um índice cujo predicado pare em `modelo`
+continua **válido** depois que a segunda variante entra na tabela, e passa a servir vizinhos das duas na
+mesma consulta. A migração 007 derruba os que não isolam a variante, e `./teiu verificar` ganhou a
+invariante que reprova recriá-los. Em troca, a checagem "vetores de uma versão só" — que varria 1,2 milhão
+de linhas para descobrir a mistura **depois do fato** — virou uma consulta de catálogo que confere se a
+amarra continua no lugar.
+
+Custo do conserto, medido: **23 s de migração** (o `DEFAULT` não reescreve a tabela, e a FK composta valida
+o backfill numa passada) e **2 min 58 s** para reconstruir o índice de 384 dimensões, que saiu com os
+mesmos **1.331 MB**. O predicado completo não custa espaço nem tempo de consulta.
+
+#### O alvo do chunk saiu de uma medição, não de um palpite
+
+`./teiu chunkar --simular` chunka uma amostra de seções reais nos alvos candidatos e passa o resultado pelo
+tokenizador do próprio modelo, com o prefixo contextual incluído — é ele que vai ao E5, e ele custa entre
+40 e 60 tokens em todo chunk. Nada é escrito no banco. Sobre 1.200 seções, 9,2 milhões de caracteres:
+
+| alvo | teto | chunks | × base | mediana | p95 | máx | > 512 tk | tokens perdidos | no corpus | placa |
+|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| **1.800** | 2.600 | 7.484 | 1,00× | 501 | 621 | 930 | **43,4%** | 4,9% | 1,20 mi | 1,4 h |
+| 1.500 | 2.200 | 9.398 | 1,26× | 431 | 544 | 823 | 10,2% | 1,0% | 1,50 mi | 1,7 h |
+| **1.200** | **1.800** | 12.517 | **1,67×** | 360 | 466 | 823 | **1,4%** | 0,2% | 2,00 mi | 2,3 h |
+| 1.000 | 1.500 | 15.586 | 2,08× | 315 | 419 | 768 | 0,4% | 0,0% | 2,49 mi | 2,8 h |
+| 800 | 1.200 | 19.744 | 2,64× | 271 | 372 | 696 | 0,1% | 0,0% | 3,15 mi | 3,6 h |
+
+*A coluna "placa" projeta a 243,7 chunks/s, a taxa que a etapa 6 mediu em 384 dimensões.*
+
+**Quem decide a truncagem é o teto, não o alvo.** Um chunk chega ao máximo sempre que um bloco sozinho
+estoura o alvo, e é lá que moram os que passam de 512 tokens. Daí `maximo` ter entrado no rótulo da versão
+(`c2-a1200-m1800-s1`), o que `chunking.versao()` não fazia — duas versões que só diferem no teto são dois
+experimentos. O padrão continua mudo, e de propósito: `c2-a1800-s1` está carimbado em 1,2 milhão de linhas,
+em `lexema_df` e em todos os relatórios da fase, e ganhar um `-m2600` que nunca variou tornaria
+incomparável tudo que já foi medido.
+
+**A escolha é 1.200/1.800**, e o critério é fazer o experimento decisivo em vez do barato: ele derruba a
+truncagem de 43,4% para **1,4%**, que é a hipótese inteira sob teste. Custa 1,67× em chunks — 2,0 milhões —,
+e esse custo aparece em três lugares: 2 h 17 de placa, ~4 GB entre tabela e índice, e **diluição do pool**,
+porque 300 trechos lidos cobrem menos acórdãos quando cada acórdão tem mais chunks. A linha "em qualquer
+posição lida" do relatório é o que separa esse efeito do efeito de qualidade.
+
+*Nota sobre o número de partida:* a simulação dá **43,4%** de chunks truncados no alvo atual, contra os
+40,3% que a etapa 5 mediu e os 38,3% de §2.5. As três medidas são amostras diferentes do mesmo corpus (256
+chunks em §2.5, 2.000 na etapa 5, os chunks de 1.200 seções aqui) e a ordem de grandeza é a mesma; o que
+importa para a decisão é a diferença entre linhas da tabela, que sai da mesma amostra.
+
+#### Braço A — 768 dimensões: perde, e não é o índice
+
+Relatório em `relatorios/fase2-avaliacao-20260818-1853.txt`, material em
+`relatorios/fase2-fusao-20260818-1851.jsonl`.
+
+**O custo, que era o que P-1 achava que ia decidir.** As duas colunas saem da mesma máquina e do mesmo
+comando:
+
+| | 384 · `e5-small` | 768 · `e5-base` |
+|---|---:|---:|
+| Embedding do corpus | 1 h 21 min | **3 h 23 min** (97,6 chunks/s) |
+| — a placa | 95,3% | 96,6% |
+| — `COPY` | 3 min 08 (3,9%) | 6 min 13 (3,1%) |
+| Tabela (heap) | 1.038 MB | **2.335 MB** |
+| Índice HNSW · construção | 1.331 MB · 2 min 58 | **2.329 MB · 9 min 20** |
+| Pico de VRAM | 390 MB | 853 MB |
+| Cosseno mínimo na ida e volta | 0,99999971 | 0,99996666 |
+
+§14 projetou 3 h 08 e ~2,30 GB de índice: acertou os dois. Duas coisas que só aparecem nesta dimensão — o
+`COPY` dobra e **continua irrelevante** (3,1% do relógio), e a construção do índice cresce **mais que o
+dado**, 3,2× de tempo para 2× de vetor.
+
+**O resultado, sobre as mesmas 2.423 teses:**
+
+| | r@1 | r@20 | **MRR** | **nDCG@10** | r@20 trecho | banco |
+|---|---:|---:|---:|---:|---:|---:|
+| **F · fusão 384 — a etapa 7, relida** | **21,2%** | **52,5%** | **0,296** | **0,324** | **33,5%** | 0,86 s |
+| A · fusão 768, w 1 · k 60 | 19,3% | 49,0% | 0,273 | 0,299 | 30,5% | 0,35 s |
+| B · fusão 768, argmax (w 1 · k 200) | 19,9% | 50,7% | 0,278 | 0,307 | 31,8% | 0,35 s |
+| **H · vetorial 384, ef 1000** | **18,6%** | **46,9%** | **0,257** | 0,286 | 29,4% | 35 ms |
+| D · vetorial 768, ef 1000 | 16,8% | 42,8% | 0,236 | 0,260 | 24,7% | 62 ms |
+| E · vetorial 768, busca exata | 17,3% | 43,7% | 0,241 | 0,266 | 25,0% | 378 ms |
+
+**E não é o índice — é o modelo.** A comparação que fecha isso é entre as duas buscas **exatas**, com o
+HNSW fora da jogada dos dois lados: 43,7% de recall@20 em 768 contra os **48,5%** que a etapa 6 mediu em
+384. O pool confirma que a perda é de recuperação e não de ordenação: "em qualquer posição lida" dá 66,6%
+(768 exata) contra 71,5% (384 exata). O modelo maior **traz menos**.
+
+Na fusão, o pareamento não deixa dúvida: **213 teses que a fusão de 384 acha no top-20 e a de 768 não,
+contra 129 no sentido oposto** (z = −4,5).
+
+**P-1 fecha por qualidade, e a conta de custo não chega a ser feita.** O plano dizia que a dimensão sairia
+da avaliação, "rodam-se os dois e ganha quem recuperar melhor" — e ganhou o de 384. As 2,5× de placa e
+2,2× de espaço viraram irrelevantes: `multilingual-e5-base` custa mais e entrega menos neste corpus.
+`multilingual-e5-large`, que P-1 admitia "só se os dois primeiros decepcionarem", perde o argumento junto:
+não há gradiente a subir nesta família aqui.
+
+**Um achado sobre a regra da etapa 7, que não muda esta conclusão e muda a regra.** No braço de 768 a
+varredura achou o que ajustar: `k` 200 bate `k` 60 por **1,7 ponto de recall@20**, com McNemar em z = −4,1
+— diferença real. A regra "quando o padrão empata com o argmax dentro da tolerância, o padrão é o adotado"
+manteve o padrão assim mesmo, porque a tolerância é medida **só em MRR** (0,005, dentro de 0,01). A regra
+fez o que está escrito e engoliu um ganho de recall. Fica registrado como limite dela; aqui não decide nada,
+porque as duas linhas perdem para a fusão de 384.
+
+#### Braço C — o prefixo contextual de D-002 se paga
+
+Relatório em `relatorios/fase2-avaliacao-20260818-2057.txt`, material em
+`relatorios/fase2-fusao-20260818-2056.jsonl`.
+
+**O que ele custa, medido de passagem:** sem o prefixo o chunk que vai ao modelo tem **1.490 caracteres em
+vez de 1.866** — o prefixo é ~20% do texto embeddado — e a placa anda 4,5% mais rápido (254,6 contra 243,7
+chunks/s). O índice sai 6% menor (1.253 MB contra 1.331 MB) sobre exatamente os mesmos 1.195.698 vetores.
+
+**O que ele compra:**
+
+| | r@1 | r@20 | **MRR** | **nDCG@10** | **r@20 trecho** |
+|---|---:|---:|---:|---:|---:|
+| **F · fusão, com prefixo** — a etapa 7 | **21,2%** | **52,5%** | **0,296** | **0,324** | **33,5%** |
+| A · fusão, sem prefixo | 18,9% | 48,5% | 0,271 | 0,298 | 29,5% |
+| **H · vetorial, com prefixo, ef 1000** | **18,6%** | **46,9%** | **0,257** | 0,286 | **29,4%** |
+| D · vetorial, sem prefixo, ef 1000 | 17,4% | 42,5% | 0,237 | 0,262 | 22,5% |
+| E · vetorial, sem prefixo, busca exata | 17,8% | 44,4% | 0,246 | 0,272 | 23,8% |
+
+**Tirar o prefixo custa 4,4 pontos de recall@20 na perna vetorial e 4,0 na fusão** (McNemar 224/127,
+z = −5,2). E custa muito mais no trecho: **6,9 pontos** na perna sozinha, de 29,4% para 22,5% — quase um
+quarto do recall de trecho. D-002 previa que o prefixo determinístico entregaria "a referência de origem,
+que é o principal ganho da técnica"; o número diz que ele entrega mais que isso.
+
+**E o mecanismo aparece numa coluna que ninguém tinha olhado.** Sem prefixo, a perna vetorial devolve **250
+acórdãos distintos** nos 300 trechos lidos, contra **185** com prefixo — e nenhuma consulta rasa, contra
+três. O prefixo é texto **compartilhado entre os chunks do mesmo acórdão**, então ele induz semelhança
+intradocumento: concentra a lista lida em menos documentos. Essa concentração é o que ajuda o recall aqui, e
+é a mesma força que produz o viés de acórdão grande que a etapa 6 mediu. As duas coisas são o mesmo
+fenômeno, e agora há número dos dois lados.
+
+**O que este braço não responde, e não pode.** D-002 era sobre substituir o prefixo gerado por LLM (~US$ 450
+no recorte) por um de template. O que se mediu aqui é o template contra **nada** — e ele ganha, com folga.
+Isso torna o prefixo peça que carrega carga, não enfeite: a pergunta do upgrade para LLM continua aberta, e
+agora com uma linha de base que vale a pena bater. O outro lado também fica de fora: o prefixo entra no
+`tsvector` com peso B desde a Fase 1, e tirá-lo de lá exigiria rechunkar — outro braço de três horas.
+
+#### Braço B — o alvo menor não compra recall, e cobra caro
+
+Relatório em `relatorios/fase2-avaliacao-20260819-1635.txt`, material em
+`relatorios/fase2-fusao-20260819-1634.jsonl`.
+
+**O custo de produzir a versão**, sobre `c2-a1200-m1800-s1`:
+
+| | |
+|---|---:|
+| Chunking do corpus | **16 min 31 s** — 2.038.602 chunks (2.056 chunks/s), mediana de 1.024 caracteres, máximo **exatamente 1.800** |
+| `lexema_df` | 1 min — **1.235.169 lexemas**, o mesmo vocabulário da versão de 1.800 sobre 2.009.851 chunks |
+| Embedding | **2 h 01 min** (276,8 chunks/s) — mais rápido *por chunk* que o alvo de 1.800, porque o chunk é menor (1.354 caracteres contra 1.866) |
+| Índice HNSW | **12 min 50 s**, 2.233 MB |
+| Banco ao fim | 28 GB |
+
+A simulação projetou 2,00 milhões de chunks no recorte de P-3 e 2,3 h de placa; saíram **2.009.851** e
+**2,01 h**. Ela errou para mais no tempo porque supôs a mesma taxa por chunk, e chunk menor embedda mais
+rápido — o lado certo de errar.
+
+**O resultado, tudo em `k` 200 e pareado com a linha de base:**
+
+| | r@1 | r@20 | **MRR** | **nDCG@10** | **r@20 trecho** | mediana |
+|---|---:|---:|---:|---:|---:|---:|
+| **Linha de base · alvo 1.800** | 21,1% | 53,8% | **0,299** | 0,329 | **35,5%** | 0,86 s |
+| **Braço B · alvo 1.200** | 20,8% | **54,4%** | **0,299** | **0,331** | 29,8% | **2,44 s** |
+| — perna lexical, alvo 1.200 | 6,6% | **42,3%** | **0,146** | 0,176 | 16,7% | 2,38 s |
+| — perna lexical, alvo 1.800 (a régua) | 6,1% | 39,7% | 0,137 | 0,163 | 19,6% | 0,82 s |
+| — perna vetorial, alvo 1.200, ef 1000 | 17,6% | 46,1% | 0,248 | 0,278 | 26,0% | 57 ms |
+| — perna vetorial, alvo 1.800, ef 1000 | 18,6% | **46,9%** | **0,257** | 0,286 | **29,4%** | 35 ms |
+
+**No acórdão é empate, e o pareamento diz isso sem margem: 178 teses perdidas contra 165 ganhas, z = 0,7.**
+O MRR é o mesmo na terceira casa (0,299) e o nDCG@10 empata. Os 0,6 ponto de recall@20 a mais não
+sobrevivem ao teste.
+
+**E o empate é a soma de dois efeitos opostos, que a tabela por perna separa.** A perna **lexical melhora**
+com o chunk menor — 39,7% → 42,3% de recall@20 e MRR de 0,137 → 0,146 — e a perna **vetorial piora**,
+46,9% → 46,1%, com MRR de 0,257 → 0,248. As duas coisas têm mecanismo medido:
+
+- **lexical:** a seleção por raridade de P-5 traz **40.813 candidatos** de mediana contra 22.529 — 1,81× —,
+  e ranquear mais candidatos com `ts_rank_cd` sobre chunks mais curtos ordena melhor;
+- **vetorial:** os mesmos 300 trechos lidos cobrem **166 acórdãos distintos** contra 185, e as consultas
+  rasas passam de 3 para **11**. É a diluição do pool que a escolha do alvo previa: mais chunks por
+  acórdão significa menos acórdãos dentro da mesma profundidade de leitura.
+
+**No trecho o alvo menor perde, e perde muito: 35,5% → 29,8%** na fusão, 29,4% → 26,0% na perna vetorial.
+O recall de trecho pergunta "apareceu no top-20 um trecho que encosta no ouro", e com chunk menor cada
+trecho é um alvo menor disputando lugar com 1,67× mais concorrentes. É comparação legítima — a pergunta é a
+mesma nas duas versões —, ao contrário do **nDCG de trecho**, cujo teto (`chunks_de_ouro`) muda com o
+chunking e por isso não é comparável entre as duas linhas.
+
+**O que ele cobra.** 1,67× de chunks vira 1,67× de placa, 1,68× de índice e **8× de latência na perna
+lexical**: 2,38 s de mediana contra 0,27–0,29 s que os braços A e C mediram para a *mesma* configuração
+lexical nesta mesma semana. A fusão herda: **2,44 s de mediana e 5,76 s de p95**, contra 0,86 s e 2,12 s.
+A perna vetorial não muda de preço (57 ms contra 35 ms) — o custo do chunk menor é todo do `tsvector`.
+
+**D-019 fecha: o alvo continua 1.800.** E a pendência que motivava este braço — "40,3% dos chunks passam de
+512 tokens e são truncados" — fica resolvida pelo caminho que importa: **derrubar a truncagem de 43,4% para
+1,4% não compra recall de acórdão nenhum**, piora o de trecho e custa o dobro e meio de latência. O texto
+que o modelo não vê continua visível para a perna lexical, e a assimetria que a etapa 5 mediu em 4,4% dos
+tokens é pequena demais para aparecer no resultado.
+
+---
+
+### O que a etapa 8 decidiu, em uma tabela
+
+Tudo em `k` 200, sobre as mesmas 2.423 teses, cada braço pareado com a linha de base:
+
+| configuração | r@1 | r@20 | **MRR** | **nDCG@10** | r@20 trecho | McNemar contra a base |
+|---|---:|---:|---:|---:|---:|---|
+| **Linha de base — 384 dim, alvo 1.800, com prefixo** | **21,1%** | 53,8% | **0,299** | 0,329 | **35,5%** | — |
+| A · 768 dimensões | 19,9% | 50,7% | 0,278 | 0,307 | 31,8% | **212/136, z = −4,1** · perde |
+| C · sem prefixo contextual | 19,2% | 49,8% | 0,277 | 0,307 | 31,4% | **230/132, z = −5,2** · perde |
+| B · alvo de chunk 1.200 | 20,8% | **54,4%** | **0,299** | **0,331** | 29,8% | 178/165, z = 0,7 · **empate** |
+
+**Nenhum dos três braços bate a configuração que a fase já tinha.** Dois perdem com significância e um
+empata cobrando 1,67× de tudo. O que mudou de verdade na configuração da fase foi um número que não estava
+sendo procurado: o `k` do RRF, de 60 para 200.

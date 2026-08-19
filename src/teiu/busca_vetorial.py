@@ -27,13 +27,15 @@ esquecidos:
    modelo ([D-004](../../docs/DECISOES.md)), e o Postgres só usa índice parcial
    quando prova o predicado ao planejar. O valor vem de `embedding.MODELOS`.
 
-**A versão de chunking é filtrada depois, e o descarte é contado.** A tabela de
-embeddings não tem coluna de versão — o `chunk_id` já é de uma versão só. Mas a
-etapa 8 vai pôr duas versões em `acordao_chunks` ao mesmo tempo, e se as duas
-forem embeddadas sob o mesmo rótulo de modelo elas dividem o mesmo espaço
-vetorial: metade dos vizinhos viria da versão errada. O filtro existe para que
-isso não devolva trecho de outro experimento, `descartados` existe para que não
-seja silencioso, e `./teiu verificar` tem a invariante que proíbe a mistura.
+**O que a busca procura é uma variante, não um modelo.** Até a etapa 7 o
+predicado era `modelo = ...`, e isso bastava porque só havia um experimento por
+modelo. A etapa 8 põe três vivos ao mesmo tempo — 768 dimensões, outro alvo de
+chunk, e um sem prefixo contextual —, e os dois últimos não mudam o nome do
+modelo. Sem o predicado completo, metade dos vizinhos de qualquer consulta viria
+do experimento errado: não daria erro, daria recall pior. Por isso o `WHERE` sai
+de `embedding.Variante.predicado`, exatamente a mesma string que construiu o
+índice parcial — se as duas divergissem, o índice deixaria de ser usado em
+silêncio, e a diferença apareceria como "a perna vetorial ficou lenta".
 """
 
 from __future__ import annotations
@@ -74,7 +76,7 @@ SELECT_BUSCA = """
 WITH vizinhos AS (
   SELECT e.chunk_id, e.embedding <=> %(vetor)s::halfvec AS distancia
     FROM {tabela} e
-   WHERE e.modelo = '{modelo}'
+   WHERE {predicado}
    ORDER BY e.embedding <=> %(vetor)s::halfvec
    LIMIT %(k)s
 )
@@ -82,7 +84,6 @@ SELECT c.id, c.acordao_id, c.secao_id, c.secao, c.char_inicio, c.char_fim,
        (1 - v.distancia)::float8 AS escore, {texto}
   FROM vizinhos v
   JOIN acordao_chunks c ON c.id = v.chunk_id
- WHERE c.versao_pipeline = %(versao)s
  ORDER BY v.distancia, c.id
 """
 
@@ -99,6 +100,12 @@ class Configuracao:
     modelo: str = ""
     ef_search: int = EF_SEARCH
     perna: str = "vetorial"
+    # A variante, que a etapa 8 acrescentou. Ficam aqui, e não só no cabeçalho
+    # do relatório, porque a partir da etapa 8 duas linhas da **mesma** tabela
+    # podem ser o mesmo modelo com outro chunking ou sem prefixo — e uma tabela
+    # de comparação em que duas linhas não se distinguem não compara nada.
+    versao: str = ""
+    com_prefixo: bool = True
     # O índice que existia na hora da rodada. `None` é "não anotado"; a string
     # vazia é **busca exata**, que é uma medição legítima e não uma falta: sem
     # índice o pgvector varre a tabela e devolve o vizinho verdadeiro, ou seja,
@@ -112,13 +119,21 @@ class Configuracao:
         return modelo.dimensao if modelo else 0
 
     @property
+    def variante(self) -> embedding.Variante:
+        return embedding.Variante(
+            self.modelo or config.MODELO_EMBEDDING,
+            self.versao or chunking.versao(),
+            self.com_prefixo,
+        )
+
+    @property
     def exata(self) -> bool:
         return self.indice == ""
 
     @property
     def rotulo(self) -> str:
-        curto = self.modelo.rsplit("/", 1)[-1]
-        return f"{curto} · " + ("exata" if self.exata else f"ef {self.ef_search}")
+        return f"{self.variante.tag} · " + (
+            "exata" if self.exata else f"ef {self.ef_search}")
 
     @property
     def descricao(self) -> str:
@@ -127,17 +142,26 @@ class Configuracao:
             else f"HNSW {self.indice}, ef_search {self.ef_search}"
             if self.indice else f"ef_search {self.ef_search}"
         )
-        return f"{self.modelo}, {self.dimensao} dim, halfvec, {como}"
+        sem = "" if self.com_prefixo else ", sem prefixo contextual (D-002)"
+        return (f"{self.modelo}, {self.dimensao} dim, halfvec, "
+                f"chunking {self.versao or chunking.versao()}{sem}, {como}")
 
 
 @dataclass
 class Busca:
     trechos: list[Trecho] = field(default_factory=list)
     modelo: str = ""
+    variante: str = ""
     ef_search: int = EF_SEARCH
     segundos: float = 0.0             # só o banco
     segundos_embedding: float = 0.0   # só o modelo
-    descartados: int = 0              # vizinhos de outra versão de chunking
+    # Vizinhos que o índice devolveu e não viraram trecho. Até a etapa 7 isto
+    # contava o que caía no filtro de versão de chunking depois do JOIN; a
+    # etapa 8 mudou a natureza do número, e para melhor: com o predicado
+    # completo e a chave estrangeira composta da migração 006, vizinho de outro
+    # experimento deixou de ser possível. O que resta aqui é "a variante tem
+    # menos de `k` vetores" — rodada incompleta, não mistura.
+    descartados: int = 0
 
     @property
     def acordaos(self) -> list:
@@ -163,6 +187,8 @@ def buscar(
     vetor: Sequence[float] | None = None,
     versao: str | None = None,
     modelo: str | None = None,
+    com_prefixo: bool = True,
+    variante: embedding.Variante | None = None,
     k: int = K,
     ef_search: int = EF_SEARCH,
     com_texto: bool = False,
@@ -182,18 +208,18 @@ def buscar(
     derrubar 1,3 GB de índice e reconstruí-lo em seguida. A latência que sai daí
     é a da varredura, e o relatório carimba isso.
     """
-    versao = versao or chunking.versao()
-    modelo = modelo or (getattr(embeddador, "rotulo", None) if embeddador else None) \
-        or config.MODELO_EMBEDDING
-    if modelo not in embedding.MODELOS:
-        raise ValueError(
-            f"modelo desconhecido: {modelo!r}. O nome entra na SQL como literal "
-            f"e por isso só sai de embedding.MODELOS."
+    if variante is None:
+        variante = embedding.Variante(
+            modelo
+            or (getattr(embeddador, "rotulo", None) if embeddador else None)
+            or config.MODELO_EMBEDDING,
+            versao or chunking.versao(),
+            com_prefixo,
         )
-    dimensao = embedding.MODELOS[modelo].dimensao
-    tabela = embedding.MODELOS[modelo].tabela
+    modelo = variante.modelo
+    dimensao = variante.dimensao
 
-    resultado = Busca(modelo=modelo, ef_search=ef_search)
+    resultado = Busca(modelo=modelo, ef_search=ef_search, variante=variante.rotulo)
 
     if vetor is None:
         if embeddador is None:
@@ -212,14 +238,15 @@ def buscar(
     resultado.ef_search = efetivo
 
     sql = SELECT_BUSCA.format(
-        tabela=tabela, modelo=modelo, texto="c.texto" if com_texto else "NULL"
+        tabela=variante.tabela, predicado=variante.predicado_em("e"),
+        texto="c.texto" if com_texto else "NULL",
     )
     marca = time.monotonic()
     with conn.cursor() as cur:
         cur.execute("SELECT set_config('hnsw.ef_search', %s, true)", (str(efetivo),))
         if exata:
             cur.execute("SELECT set_config('enable_indexscan', 'off', true)")
-        cur.execute(sql, {"vetor": vetor_para_texto(vetor), "k": k, "versao": versao})
+        cur.execute(sql, {"vetor": vetor_para_texto(vetor), "k": k})
         linhas = cur.fetchall()
     resultado.segundos = time.monotonic() - marca
 
@@ -231,31 +258,26 @@ def buscar(
     return resultado
 
 
-def existe_indice(conn, modelo: str | None = None) -> str | None:
-    """O nome do índice HNSW deste modelo, ou `None`.
+def existe_indice(conn, variante: embedding.Variante) -> str | None:
+    """O nome do índice HNSW desta variante, ou `None`.
 
     Sem índice a consulta **funciona** — o pgvector varre a tabela inteira e
     devolve os vizinhos exatos. É por isso que a checagem existe: uma rodada de
     avaliação sem índice não dá erro, dá uma latência absurda e um recall que é
     o teto do modelo, não o do índice. As duas coisas precisam ser ditas.
+
+    Por variante e não por modelo, desde a etapa 8: o índice de 384 dimensões do
+    chunking de 1.800 caracteres não responde nada sobre o de 1.200, e tratá-lo
+    como se respondesse faria a rodada nova ser medida contra o índice velho.
     """
     from . import embeddar
 
-    modelo = modelo or config.MODELO_EMBEDDING
-    if modelo not in embedding.MODELOS:
-        return None
-    nome = embeddar.nome_do_indice(embedding.MODELOS[modelo].dimensao, modelo)
+    nome = embeddar.nome_do_indice(variante)
     return nome if embeddar.indice_existe(conn, nome) else None
 
 
-def quantos_vetores(conn, modelo: str | None = None) -> int:
-    modelo = modelo or config.MODELO_EMBEDDING
-    if modelo not in embedding.MODELOS:
-        return 0
+def quantos_vetores(conn, variante: embedding.Variante) -> int:
     with conn.cursor() as cur:
-        cur.execute(
-            f"SELECT count(*) FROM {embedding.MODELOS[modelo].tabela}"
-            " WHERE modelo = %s",
-            (modelo,),
-        )
+        cur.execute(f"SELECT count(*) FROM {variante.tabela}"
+                    f" WHERE {variante.predicado}")
         return cur.fetchone()[0]

@@ -39,6 +39,13 @@ def test_vetor_de_uma_dimensao_so_nao_vira_lista_vazia():
     assert texto_para_vetor(vetor_para_texto([0.25])) == [0.25]
 
 
+def _variante(modelo: str = "intfloat/multilingual-e5-small",
+              versao: str | None = None, com_prefixo: bool = True):
+    from teiu import chunking
+
+    return embedding.Variante(modelo, versao or chunking.versao(), com_prefixo)
+
+
 # ------------------------------------------------------- nomes dentro de SQL
 
 def test_a_tabela_sai_de_um_dicionario_fechado():
@@ -54,16 +61,55 @@ def test_dimensao_sem_tabela_na_migracao_e_erro_e_nao_sql_montada():
         tabela_de(4096)
 
 
-def test_o_indice_tem_o_nome_que_o_plano_escreveu():
-    assert nome_do_indice(384, "intfloat/multilingual-e5-small") == \
-        "chunk_emb_384_hnsw_e5s"
-    assert nome_do_indice(768, "intfloat/multilingual-e5-base") == \
-        "chunk_emb_768_hnsw_e5b"
+def test_o_nome_do_indice_carrega_a_variante_inteira():
+    """§4 nomeou o índice pelo modelo, e a etapa 8 mostrou que não fecha: a
+    versão de chunking e o prefixo mudam o vetor sem mudar o modelo. Dois
+    experimentos com o mesmo nome de índice são dois experimentos com o mesmo
+    índice — e o segundo mede o primeiro."""
+    small = embedding.Variante("intfloat/multilingual-e5-small", "c2-a1800-s1")
+    base = embedding.Variante("intfloat/multilingual-e5-base", "c2-a1800-s1")
+    assert nome_do_indice(small) == "chunk_emb_384_hnsw_e5s_c2a1800s1"
+    assert nome_do_indice(base) == "chunk_emb_768_hnsw_e5b_c2a1800s1"
+
+    outros = [
+        embedding.Variante("intfloat/multilingual-e5-small", "c2-a1200-m1800-s1"),
+        embedding.Variante("intfloat/multilingual-e5-small", "c2-a1800-s1",
+                           com_prefixo=False),
+        base,
+    ]
+    nomes = {nome_do_indice(v) for v in [small] + outros}
+    assert len(nomes) == 4, "duas variantes dividiriam o mesmo índice"
+    assert all(len(n) <= 63 for n in nomes), "identificador do Postgres"
 
 
 def test_modelo_desconhecido_nao_vira_indice():
     with pytest.raises(ValueError, match="desconhecido"):
-        embeddar.criar_indice(None, "modelo/inventado", 384)
+        embedding.Variante("modelo/inventado", "c2-a1800-s1")
+
+
+def test_versao_de_chunking_estranha_nao_vira_predicado():
+    """A versão entra no predicado do índice como literal — não há como
+    parametrizar predicado de índice parcial. Então ela morre antes de virar
+    string, como o nome da tabela e o do modelo."""
+    with pytest.raises(ValueError, match="inválida"):
+        embedding.Variante("intfloat/multilingual-e5-small", "c2'; DROP TABLE --")
+
+
+def test_o_predicado_e_o_mesmo_no_indice_e_na_busca():
+    """A garantia que faz o índice parcial ser usado: o Postgres só o escolhe
+    quando prova o predicado ao planejar, e ele prova comparando com o da
+    consulta. Se as duas strings fossem escritas à mão em arquivos diferentes,
+    divergir custaria 1,3 GB de índice em silêncio — e apareceria como "a perna
+    vetorial ficou lenta", não como erro."""
+    from teiu import busca_vetorial
+
+    variante = embedding.Variante("intfloat/multilingual-e5-small", "c2-a1800-s1")
+    do_indice = variante.predicado
+    da_busca = busca_vetorial.SELECT_BUSCA.format(
+        tabela=variante.tabela, predicado=variante.predicado_em("e"), texto="NULL"
+    )
+    assert all(parte.strip() in da_busca.replace("e.", "")
+               for parte in do_indice.split(" AND "))
 
 
 # ---------------------------------------------------------------- interrupção
@@ -191,10 +237,7 @@ def test_a_lista_de_pendentes_exclui_o_recorte_de_p3(conn):
     trabalho, e portanto nenhum vetor de `QUORUM` chega a existir."""
     from teiu import chunking
 
-    versao = chunking.versao()
-    lista = embeddar.pendentes(
-        conn, versao, "intfloat/multilingual-e5-small", 384
-    )
+    lista = embeddar.pendentes(conn, _variante())
     with conn.cursor() as cur:
         cur.execute(
             "SELECT count(*) FROM acordao_chunks"
@@ -211,21 +254,17 @@ def test_a_anti_juncao_nao_devolve_o_que_ja_foi_escrito(conn):
     from teiu import chunking
 
     versao = chunking.versao()
-    modelo = "intfloat/multilingual-e5-small"
-    escritos = embeddar.ja_escritos(conn, modelo, 384)
+    variante = _variante()
+    escritos = embeddar.ja_escritos(conn, variante)
     if not escritos:
         pytest.skip("nenhum vetor no banco ainda")
-    faltam = len(embeddar.pendentes(conn, versao, modelo, 384))
+    faltam = len(embeddar.pendentes(conn, variante))
     no_recorte = embedding.chunks_a_embeddar(conn, versao)
     assert faltam + escritos == no_recorte
 
 
 def test_a_cobertura_mostra_o_quorum_com_zero_vetores(conn):
-    from teiu import chunking
-
-    linhas = embeddar.cobertura(
-        conn, chunking.versao(), "intfloat/multilingual-e5-small", 384
-    )
+    linhas = embeddar.cobertura(conn, _variante())
     por_secao = {secao: (chunks, com_vetor) for secao, chunks, com_vetor in linhas}
     if not por_secao.get("QUORUM"):
         pytest.skip("corpus sem QUORUM neste banco")

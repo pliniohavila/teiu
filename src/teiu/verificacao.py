@@ -198,27 +198,47 @@ CHECAGENS = [
         """,
     ),
     Checagem(
-        "vetores de uma versão só",
-        "o mesmo modelo não pode ter vetores de duas versões de chunking",
-        # A tabela de embeddings não tem coluna de versão — o `chunk_id` já é de
-        # uma versão só. Mas a etapa 8 vai pôr duas versões em `acordao_chunks`
-        # ao mesmo tempo, e se as duas forem embeddadas sob o mesmo rótulo de
-        # modelo elas passam a dividir o mesmo espaço vetorial e o mesmo índice
-        # HNSW: metade dos vizinhos de qualquer consulta viria do experimento
-        # errado. Não daria erro, daria recall pior — e a comparação entre as
-        # duas versões, que é a razão de ser da etapa 8, mediria a mistura.
+        "variante presa ao chunk",
+        "a chave estrangeira composta que impede vetor de dizer de que chunking"
+        " ele é e mentir",
+        # Esta checagem mudou de natureza na etapa 8, e a mudança é a boa
+        # notícia. Até a etapa 7 ela **contava** vetores de duas versões de
+        # chunking sob o mesmo rótulo — uma varredura de 1,2 milhão de linhas
+        # para descobrir depois do fato o que já tinha estragado a medição. A
+        # migração 006 pôs `versao_pipeline` na tabela de embeddings e a
+        # amarrou com uma FK composta contra `(id, versao_pipeline)` de
+        # `acordao_chunks`: a mistura deixou de ser possível de escrever. O que
+        # sobra a conferir é que a amarra continua no lugar — barato, e é o
+        # único jeito de a invariante desaparecer.
         """
-        SELECT count(*) FROM (
-          SELECT e.modelo, count(DISTINCT c.versao_pipeline) AS versoes
-            FROM chunk_embeddings_384 e
-            JOIN acordao_chunks c ON c.id = e.chunk_id
-           GROUP BY e.modelo
-          UNION ALL
-          SELECT e.modelo, count(DISTINCT c.versao_pipeline)
-            FROM chunk_embeddings_768 e
-            JOIN acordao_chunks c ON c.id = e.chunk_id
-           GROUP BY e.modelo) t
-         WHERE t.versoes > 1
+        SELECT 2 - count(*) FROM pg_constraint
+         WHERE contype = 'f'
+           AND conrelid IN ('chunk_embeddings_384'::regclass,
+                            'chunk_embeddings_768'::regclass)
+           AND (SELECT count(*) FROM unnest(conkey)) = 2
+        """,
+    ),
+    Checagem(
+        "índice isola a variante",
+        "índice HNSW cujo predicado não separa chunking e prefixo serve vizinho"
+        " do experimento errado",
+        # O outro lado da mesma armadilha, e o lado que a FK **não** cobre. Um
+        # índice parcial só em `modelo` — como o que a etapa 6 criou, quando só
+        # havia um experimento por modelo — continua válido depois que uma
+        # segunda variante entra na tabela, e passa a responder consultas com
+        # vizinhos das duas. Sem erro, sem aviso: com recall pior. O predicado
+        # do índice tem de nomear as três colunas da variante, que é o que
+        # `embedding.Variante.predicado` produz para os dois lados.
+        """
+        SELECT count(*) FROM pg_index i
+          JOIN pg_class ic ON ic.oid = i.indexrelid
+          JOIN pg_class tc ON tc.oid = i.indrelid
+          JOIN pg_am   am ON am.oid = ic.relam
+         WHERE tc.relname LIKE 'chunk\_embeddings\_%%'
+           AND am.amname = 'hnsw'
+           AND (i.indpred IS NULL
+                OR pg_get_expr(i.indpred, i.indrelid) NOT LIKE '%%versao_pipeline%%'
+                OR pg_get_expr(i.indpred, i.indrelid) NOT LIKE '%%com_prefixo%%')
         """,
     ),
     Checagem(
@@ -229,23 +249,31 @@ CHECAGENS = [
         # `./teiu embeddar` a retoma de onde parou. O que não pode acontecer é
         # uma avaliação rodar sobre meia tabela sem ninguém saber, e este número
         # é exatamente o que falta embeddar.
+        #
+        # Por **variante**, e cada uma contra a versão de chunking dela: a
+        # etapa 8 tem três experimentos vivos, e cobrar do de 1.200 caracteres
+        # os chunks do de 1.800 diria que falta metade do corpus em toda rodada.
         """
         SELECT coalesce(sum(faltam), 0)::bigint FROM (
           SELECT (SELECT count(*) FROM acordao_chunks c
-                   WHERE c.versao_pipeline = %(versao)s
+                   WHERE c.versao_pipeline = m.versao_pipeline
                      AND NOT (c.secao = ANY(%(fora)s))
                      AND NOT EXISTS (SELECT 1 FROM chunk_embeddings_384 e
                                       WHERE e.chunk_id = c.id
-                                        AND e.modelo = m.modelo)) AS faltam
-            FROM (SELECT DISTINCT modelo FROM chunk_embeddings_384) m
+                                        AND e.modelo = m.modelo
+                                        AND e.com_prefixo = m.com_prefixo)) AS faltam
+            FROM (SELECT DISTINCT modelo, versao_pipeline, com_prefixo
+                    FROM chunk_embeddings_384) m
           UNION ALL
           SELECT (SELECT count(*) FROM acordao_chunks c
-                   WHERE c.versao_pipeline = %(versao)s
+                   WHERE c.versao_pipeline = m.versao_pipeline
                      AND NOT (c.secao = ANY(%(fora)s))
                      AND NOT EXISTS (SELECT 1 FROM chunk_embeddings_768 e
                                       WHERE e.chunk_id = c.id
-                                        AND e.modelo = m.modelo))
-            FROM (SELECT DISTINCT modelo FROM chunk_embeddings_768) m) t
+                                        AND e.modelo = m.modelo
+                                        AND e.com_prefixo = m.com_prefixo))
+            FROM (SELECT DISTINCT modelo, versao_pipeline, com_prefixo
+                    FROM chunk_embeddings_768) m) t
         """,
     ),
     Checagem(

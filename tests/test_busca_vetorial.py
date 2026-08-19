@@ -115,20 +115,30 @@ def test_o_modelo_vai_para_o_where_como_literal():
     assert "chunk_embeddings_384" in sql
 
 
-def test_a_versao_de_chunking_e_filtrada_e_o_descarte_e_contado():
-    """A etapa 8 vai ter duas versões de chunking vivas ao mesmo tempo. Se as
-    duas forem embeddadas sob o mesmo rótulo, metade dos vizinhos vem do
-    experimento errado — e o descarte não pode ser silencioso."""
-    conexao = ConexaoFalsa(linhas=[
-        ("c1", "a1", "s1", "VOTO", 0, 100, 0.9, None),
-    ])
-    busca = busca_vetorial.buscar(
-        conexao, vetor=_vetor(), k=5, versao="c2-a1800-s1",
-        modelo="intfloat/multilingual-e5-small",
-    )
-    assert len(busca.trechos) == 1 and busca.descartados == 4
-    sql = [s for s, _ in conexao.executadas if "vizinhos" in s][0]
-    assert "c.versao_pipeline = %(versao)s" in sql
+def test_a_variante_inteira_entra_no_where_do_vizinho():
+    """A etapa 8 tem três experimentos vivos ao mesmo tempo, e dois deles não
+    mudam o nome do modelo: outro alvo de chunk e o sem prefixo contextual. Se o
+    predicado parasse em `modelo`, metade dos vizinhos de qualquer consulta
+    viria do experimento errado — sem erro, com recall pior.
+
+    O predicado tem de estar na CTE dos vizinhos, e não depois do JOIN: filtrar
+    depois devolveria menos de `k` trechos e faria a perna parecer rasa; e o
+    índice parcial, que é por variante, deixaria de ser provável."""
+    for versao, com_prefixo in (("c2-a1800-s1", True),
+                                ("c2-a1200-m1800-s1", True),
+                                ("c2-a1800-s1", False)):
+        conexao = ConexaoFalsa(linhas=[
+            ("c1", "a1", "s1", "VOTO", 0, 100, 0.9, None),
+        ])
+        busca = busca_vetorial.buscar(
+            conexao, vetor=_vetor(), k=5, versao=versao,
+            modelo="intfloat/multilingual-e5-small", com_prefixo=com_prefixo,
+        )
+        assert len(busca.trechos) == 1 and busca.descartados == 4
+        sql = [s for s, _ in conexao.executadas if "vizinhos" in s][0]
+        vizinhos = sql.split("FROM vizinhos")[0]
+        assert f"e.versao_pipeline = '{versao}'" in vizinhos
+        assert f"e.com_prefixo = {'true' if com_prefixo else 'false'}" in vizinhos
 
 
 # --------------------------------------------------- simetria com a lexical

@@ -148,3 +148,48 @@ def test_invariantes_valem_para_qualquer_alvo(alvo):
     texto = paragrafos(120)
     chunks = chunking.chunkar(texto, alvo=alvo)
     conferir_invariantes(texto, chunks, maximo=max(alvo, chunking.MAXIMO))
+
+
+# ---------------------------------------- o alvo como experimento (etapa 8)
+
+def test_o_teto_entra_no_rotulo_da_versao_so_quando_muda():
+    """`maximo` decide a truncagem do modelo — um chunk de 2.600 caracteres passa
+    dos 512 tokens do E5 por construção —, então duas versões que só diferem nele
+    são dois experimentos e não podem dividir o mesmo `versao_pipeline`.
+
+    E o padrão continua mudo: `c2-a1800-s1` está carimbado em 1,2 milhão de
+    linhas, em `lexema_df` e em todos os relatórios da fase. Ganhar um `-m2600`
+    que nunca variou tornaria incomparável tudo que já foi medido."""
+    assert chunking.versao() == "c2-a1800-s1"
+    assert chunking.versao(1800, 1, chunking.MAXIMO) == "c2-a1800-s1"
+    assert chunking.versao(1200, 1, 1800) == "c2-a1200-m1800-s1"
+    assert chunking.versao(1200, 1) != chunking.versao(1200, 1, 1800)
+
+
+def test_um_alvo_menor_produz_mais_chunks_e_nenhum_passa_do_teto():
+    """O que a simulação da etapa 8 mede antes de gastar GPU: baixar o alvo custa
+    chunks — que é tempo de placa, espaço de tabela e diluição do pool lido — e
+    compra tamanho máximo, que é o que decide a truncagem."""
+    from teiu import indexacao
+
+    texto = "\n\n".join(f"Parágrafo {i}. " + "palavra " * 60 for i in range(40))
+    secoes = [indexacao.SecaoAmostrada("VOTO", texto, "TCU · VOTO")]
+
+    grande = indexacao.simular(secoes, alvo=1800, maximo=2600)
+    pequeno = indexacao.simular(secoes, alvo=1200, maximo=1800)
+    assert len(pequeno) > len(grande)
+    assert max(len(t) for t in grande) <= 2600 + len("TCU · VOTO\n\n")
+    assert max(len(t) for t in pequeno) <= 1800 + len("TCU · VOTO\n\n")
+
+
+def test_a_simulacao_mede_o_texto_que_vai_para_o_modelo():
+    """Com prefixo contextual, porque é ele que vai ao E5 — e ele custa entre 40
+    e 60 tokens em todo chunk. Medir sem o prefixo subestimaria a truncagem
+    exatamente na parte que não depende do alvo."""
+    from teiu import indexacao
+
+    secoes = [indexacao.SecaoAmostrada("VOTO", "Um texto qualquer.", "PREFIXO")]
+    com = indexacao.simular(secoes, alvo=1800)
+    sem = indexacao.simular(secoes, alvo=1800, com_prefixo=False)
+    assert com[0].startswith("PREFIXO") and not sem[0].startswith("PREFIXO")
+    assert len(com[0]) > len(sem[0])

@@ -40,12 +40,28 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Sequence
 
-# O `k` do RRF. 60 é o valor do artigo original e o que P-6 fixa como ponto de
-# partida — ele amortece a diferença entre as primeiras posições: com k = 60, a
-# 1ª vale 1/61 e a 2ª vale 1/62, quase o mesmo. Um k pequeno faz o topo de cada
-# perna dominar; um k grande achata tudo e a fusão vira união. É exatamente essa
-# a tensão que a varredura mede.
-K_RRF = 60
+# O `k` do RRF, e ele deixou de ser 60 na etapa 8. O 60 é o valor do artigo
+# original e era o ponto de partida de P-6: ele amortece a diferença entre as
+# primeiras posições — com k = 60, a 1ª vale 1/61 e a 2ª vale 1/62, quase o
+# mesmo. Um k pequeno faz o topo de cada perna dominar; um k grande achata tudo
+# e a fusão vira união.
+#
+# **200 é medido, e a medição contradiz a etapa 7.** Nos pesos adotados (1/1),
+# sobre as mesmas listas e sem uma ida ao banco, k = 200 ganha em tudo:
+# MRR 0,296 → 0,299, nDCG@10 0,324 → 0,329, recall@20 52,5% → 53,8% e recall@20
+# de trecho 33,5% → 35,5%, com McNemar de 67 ganhas contra 35 perdidas
+# (z = −3,2). Depois de 200 a curva satura (0,297–0,298 até k = 20.000), então
+# 200 é pico e não borda de grade. E o efeito se repete nos três braços da
+# etapa 8, medidos de forma independente: z = −3,2 (384 com prefixo), −4,1 (768)
+# e −3,7 (384 sem prefixo).
+#
+# Por que a etapa 7 não viu, já que tinha k = 200 na grade: ela escolhe o argmax
+# **global** por MRR, que caiu em `w 3 · k 500` — um ponto que empata em MRR e
+# perde meio ponto de recall —, comparou *esse* com o padrão, viu empate e
+# manteve o padrão. O ponto `w 1 · k 200`, que é melhoria estrita nos pesos
+# adotados, nunca foi isolado. A regra continua valendo; o que ela não faz é
+# procurar ótimo local no eixo que ficou fixo. Ver D-035.
+K_RRF = 200
 
 # Pesos de partida de P-6: as duas pernas valem o mesmo até a medição dizer o
 # contrário. Como o RRF é invariante a escala — multiplicar todos os pesos pela
@@ -357,9 +373,15 @@ def configuracao_da_perna(material: Material, nome: str):
 
     spec = material.spec(nome)
     if spec.get("perna") == "vetorial":
+        # Como em `avaliar._config_do_spec`: a variante sai do spec quando ele a
+        # tem (etapa 8 em diante) e do meta do material quando não (etapa 7),
+        # que é o que faz o material da etapa 7 continuar sendo o termo de
+        # comparação desta etapa sem ser reescrito.
         return busca_vetorial.Configuracao(
             modelo=spec["modelo"], ef_search=spec["ef_search"],
             indice=spec.get("indice"),
+            versao=spec.get("versao_chunking") or material.meta.get("versao") or "",
+            com_prefixo=spec.get("com_prefixo", True),
         )
     return busca_lexical.Configuracao(
         teto=spec["teto"], limiar=spec["limiar"], termos=spec["termos"]
@@ -469,21 +491,32 @@ def escolher(
     """A configuração a adotar e o argmax da grade — nem sempre o mesmo ponto.
 
     A regra é a disciplina de [D-016] aplicada a hiperparâmetro: **não se troca o
-    padrão por um ganho que não se sustenta**. Se o ponto de partida de P-6
-    (w = 1, k = 60) estiver dentro da tolerância do melhor da grade, ele é o
-    escolhido, e o argmax vai junto para o relatório — porque a diferença entre
-    os dois é justamente o que o leitor precisa ver para julgar a regra.
+    padrão por um ganho que não se sustenta**. Se o padrão (w = 1, `K_RRF`)
+    estiver dentro da tolerância do melhor da grade, ele é o escolhido, e o
+    argmax vai junto para o relatório — porque a diferença entre os dois é
+    justamente o que o leitor precisa ver para julgar a regra.
 
     Uma varredura que sempre adota o próprio argmax não tem como reportar "não
     havia o que ajustar", que é um resultado tão legítimo quanto qualquer outro e
     o mais fácil de esconder.
+
+    **O que a etapa 8 achou que ela não faz, e é limite conhecido.** A regra
+    compara o padrão com o **argmax global** e com mais ninguém. Se existir um
+    terceiro ponto que domina o padrão em todas as métricas sem ser o argmax por
+    MRR, ele passa despercebido — foi exatamente o que aconteceu na etapa 7 com
+    `w 1 · k 200`: o argmax era `w 3 · k 500`, empatava em MRR, perdia recall, e
+    a regra manteve o `k` 60 corretamente *segundo o que ela olha*. A tolerância
+    também é medida só em MRR, então um ganho de recall pareado e significativo
+    não a sensibiliza. A saída da etapa 8 foi mudar o padrão (`K_RRF` = 200) em
+    vez de mudar a regra: mexer no critério de seleção pede medição própria, e
+    esta etapa já tinha três braços. Ver D-035.
     """
     campeao = melhor(pontos, por, k)
     alvo = (campeao.resumo.recall.get(k, 0.0) if por == "recall"
             else getattr(campeao.resumo, por, 0.0))
     # O padrão candidato é o da **mesma perna vetorial** do campeão. A grade tem
-    # um (w = 1, k = 60) por perna, e comparar o do `ef_search` 300 com o campeão
-    # do 1000 mediria a diferença entre duas pernas, não entre dois pesos.
+    # um (w = 1, `K_RRF`) por perna, e comparar o do `ef_search` 300 com o
+    # campeão do 1000 mediria a diferença entre duas pernas, não entre dois pesos.
     for ponto in pontos:
         if (ponto.vetorial != campeao.vetorial
                 or ponto.configuracao.razao != 1.0
@@ -573,6 +606,11 @@ def carregar(destino: Path) -> Material:
     """Relê um material gravado. O caminho pode ser o `.jsonl`, o `.json` ou a base."""
     base = destino.with_suffix("")
     meta = json.loads(base.with_suffix(".json").read_text(encoding="utf-8"))
+    # O nome do arquivo entra no meta porque as rodadas remontadas dele precisam
+    # dizer de onde vieram: o relatório de §11 marca "relida de ..." em toda
+    # linha que não foi medida agora, e sem isso a comparação entre variantes
+    # pareceria uma rodada só.
+    meta.setdefault("arquivo", base.name)
     material = Material(pernas=meta.pop("pernas", []), meta=meta)
     with base.with_suffix(".jsonl").open(encoding="utf-8") as f:
         for linha in f:

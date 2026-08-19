@@ -406,3 +406,40 @@ def test_caso_sem_gold_entra_no_conjunto(conn):
     assert len(conjunto) == casadas
     # E o teto do nDCG de trecho existe para quem tem ouro.
     assert all(c.chunks_de_ouro for c in conjunto if c.tem_gold)
+
+
+# ---------------------------------- o rótulo na tabela (etapa 8)
+
+def _rodada_falsa(rotulo: str):
+    from teiu import busca_vetorial
+
+    class Falsa:
+        descricao = "descrição longa que não deveria aparecer"
+
+    falsa = Falsa()
+    falsa.rotulo = rotulo
+    return falsa
+
+
+def test_o_rotulo_curto_cabe_na_coluna_e_ainda_distingue_as_variantes():
+    """A etapa 8 põe três variantes de embedding no mesmo relatório, e duas delas
+    não mudam o nome do modelo. Se o corte apagasse a variante, duas linhas de
+    uma tabela de comparação virariam a mesma string — que é pior do que uma
+    tabela feia, porque o leitor não tem como saber qual é qual."""
+    rotulos = [
+        "e5s a1800 · ef 1000", "e5b a1800 · ef 1000",
+        "e5s a1200 · ef 1000", "e5s a1800/sp · ef 1000",
+        "e5s a1800 · exata",
+    ]
+    curtos = [avaliar.rotulo_curto(i, _rodada_falsa(r))
+              for i, r in enumerate(rotulos)]
+    assert all(len(c) <= avaliar.LARGURA_ROTULO for c in curtos)
+    assert len(set(curtos)) == len(rotulos)
+    assert curtos[0].startswith("A · ")
+
+
+def test_o_rotulo_curto_cai_para_a_descricao_quando_nao_ha_rotulo():
+    """Uma rodada relida de um `.json` antigo pode não ter rótulo. Cair para a
+    descrição é o que impede a linha de sair em branco na tabela."""
+    rodada = _rodada_falsa("")
+    assert "descrição" in avaliar.rotulo_curto(0, rodada)

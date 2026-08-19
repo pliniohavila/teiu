@@ -65,11 +65,7 @@ AMOSTRA_DA_CONFERENCIA = 512
 # Apelido curto por modelo, só para nomear o índice. O nome do índice é um
 # identificador do Postgres (63 caracteres, sem barra), e `intfloat/multilingual
 # -e5-small` não cabe nem é legal ali.
-APELIDOS = {
-    "intfloat/multilingual-e5-small": "e5s",
-    "intfloat/multilingual-e5-base": "e5b",
-    "intfloat/multilingual-e5-large": "e5l",
-}
+APELIDOS = {m.nome: m.apelido for m in embedding.MODELOS.values() if m.apelido}
 
 
 def tabela_de(dimensao: int) -> str:
@@ -92,9 +88,18 @@ def apelido_de(modelo: str) -> str:
     return APELIDOS.get(modelo, "".join(c for c in modelo if c.isalnum())[-12:])
 
 
-def nome_do_indice(dimensao: int, modelo: str) -> str:
-    """`chunk_emb_384_hnsw_e5s` — o nome que §4 do plano escreveu."""
-    return f"chunk_emb_{dimensao}_hnsw_{apelido_de(modelo)}"
+def nome_do_indice(variante: embedding.Variante) -> str:
+    """`chunk_emb_384_hnsw_e5s_c2a1800s1` — um índice por variante.
+
+    §4 do plano escreveu `chunk_emb_384_hnsw_e5s`, com o modelo como único
+    discriminante, e a etapa 8 mostrou que isso não fecha: a versão de chunking
+    e o prefixo mudam o vetor sem mudar o modelo. O nome carrega a variante
+    inteira porque **é** um índice por variante — o predicado parcial é
+    `variante.predicado`, e dois experimentos com o mesmo nome de índice seriam
+    dois experimentos com o mesmo índice.
+    """
+    return (f"chunk_emb_{variante.dimensao}_hnsw_"
+            f"{apelido_de(variante.modelo)}_{variante.sufixo}")
 
 
 def vetor_para_texto(vetor: Sequence[float], casas: int = 6) -> str:
@@ -152,8 +157,14 @@ SELECT c.id
  WHERE c.versao_pipeline = %(versao)s
    AND NOT (c.secao = ANY(%(fora)s))
    AND NOT EXISTS (SELECT 1 FROM {tabela} e
-                    WHERE e.chunk_id = c.id AND e.modelo = %(modelo)s)
+                    WHERE e.chunk_id = c.id AND {predicado})
 """
+# O predicado entra aqui **qualificado por `e.`**, e não é preferência de
+# estilo: `versao_pipeline` existe nas duas tabelas desta consulta. Sem o
+# prefixo o Postgres resolve para o escopo interno — que é o certo — mas a
+# leitura passa a depender de uma regra de resolução de nomes em vez de dizer o
+# que quer. Numa anti-junção que decide o que vai ser embeddado, "está certo por
+# acidente" e "está errado" são indistinguíveis para quem lê depois.
 
 SELECT_TEXTOS = """
 SELECT c.id, c.secao, c.prefixo_contextual, c.texto
@@ -164,12 +175,10 @@ SELECT c.id, c.secao, c.prefixo_contextual, c.texto
 
 def pendentes(
     conn,
-    versao: str,
-    modelo: str,
-    dimensao: int,
+    variante: embedding.Variante,
     secoes_fora: Sequence[str] = embedding.SECOES_FORA,
 ) -> list:
-    """Os chunks do recorte de P-3 que ainda não têm vetor deste modelo.
+    """Os chunks do recorte de P-3 que ainda não têm vetor **desta variante**.
 
     Sem `ORDER BY`, e isso é escolha: a ordem do heap é a ordem de carga, e ler
     os textos de volta por `id = ANY(...)` em blocos que já vêm agrupados na
@@ -180,34 +189,31 @@ def pendentes(
     """
     with conn.cursor() as cur:
         cur.execute(
-            SELECT_PENDENTES.format(tabela=tabela_de(dimensao)),
-            {"versao": versao, "fora": list(secoes_fora), "modelo": modelo},
+            SELECT_PENDENTES.format(tabela=variante.tabela,
+                                    predicado=variante.predicado_em("e")),
+            {"versao": variante.versao, "fora": list(secoes_fora)},
         )
         return [linha[0] for linha in cur.fetchall()]
 
 
-def ja_escritos(conn, modelo: str, dimensao: int) -> int:
+def ja_escritos(conn, variante: embedding.Variante) -> int:
     with conn.cursor() as cur:
-        cur.execute(
-            f"SELECT count(*) FROM {tabela_de(dimensao)} WHERE modelo = %s",
-            (modelo,),
-        )
+        cur.execute(f"SELECT count(*) FROM {variante.tabela}"
+                    f" WHERE {variante.predicado}")
         return cur.fetchone()[0]
 
 
-def apagar(conn, modelo: str, dimensao: int) -> int:
-    """Descarta os vetores de um modelo — o `DELETE` que D-004 previu para o
+def apagar(conn, variante: embedding.Variante) -> int:
+    """Descarta os vetores de uma variante — o `DELETE` que D-004 previu para o
     perdedor da comparação de P-1, e o que `--refazer` usa."""
     with conn.cursor() as cur:
-        cur.execute(
-            f"DELETE FROM {tabela_de(dimensao)} WHERE modelo = %s", (modelo,)
-        )
+        cur.execute(f"DELETE FROM {variante.tabela} WHERE {variante.predicado}")
         removidos = cur.rowcount
     conn.commit()
     return removidos
 
 
-def cobertura(conn, versao: str, modelo: str, dimensao: int) -> list[tuple]:
+def cobertura(conn, variante: embedding.Variante) -> list[tuple]:
     """Chunks com e sem vetor, por seção — é P-3 conferido no banco.
 
     O `QUORUM` tem de aparecer com zero embeddings e todos os chunks de fora: é
@@ -218,13 +224,13 @@ def cobertura(conn, versao: str, modelo: str, dimensao: int) -> list[tuple]:
             f"""
             SELECT c.secao, count(*) AS chunks, count(e.chunk_id) AS com_vetor
               FROM acordao_chunks c
-              LEFT JOIN {tabela_de(dimensao)} e
-                ON e.chunk_id = c.id AND e.modelo = %(modelo)s
+              LEFT JOIN {variante.tabela} e
+                ON e.chunk_id = c.id AND {variante.predicado_em("e")}
              WHERE c.versao_pipeline = %(versao)s
              GROUP BY c.secao
              ORDER BY count(*) DESC
             """,
-            {"versao": versao, "modelo": modelo},
+            {"versao": variante.versao},
         )
         return cur.fetchall()
 
@@ -260,6 +266,7 @@ class Resultado:
     modelo: str = ""
     dimensao: int = 0
     versao: str = ""
+    com_prefixo: bool = True
     dispositivo: str = ""
     precisao: str = ""
     lote_leitura: int = LOTE
@@ -317,31 +324,41 @@ def _textos(conn, ids: Sequence, com_prefixo: bool) -> tuple[list, list[str]]:
 def embeddar(
     conn,
     embeddador,
-    versao: str,
-    dimensao: int | None = None,
+    variante: embedding.Variante,
     lote: int = LOTE,
     secoes_fora: Sequence[str] = embedding.SECOES_FORA,
-    com_prefixo: bool = True,
     limite: int | None = None,
     silencioso: bool = False,
     interrupcao: Interrupcao | None = None,
 ) -> Resultado:
-    """Escreve os vetores dos chunks pendentes. Retomável, interrompível.
+    """Escreve os vetores dos chunks pendentes desta variante. Retomável.
 
     `limite` existe para as rodadas de fumaça — embeddar mil chunks, conferir o
     caminho inteiro e o relatório, e só então gastar a hora e vinte.
+
+    O `com_prefixo` que era argumento virou parte da **variante**, e não por
+    arrumação: ele muda o vetor, então ele tem de estar carimbado no banco junto
+    com o vetor. Enquanto era só um argumento, `--sem-prefixo` escrevia sob o
+    mesmo rótulo do que já estava lá.
     """
-    dimensao = dimensao or embeddador.dimensao
-    tabela = tabela_de(dimensao)
+    dimensao = variante.dimensao
+    tabela = variante.tabela
     modelo = getattr(embeddador, "rotulo", None) or embeddador.nome
+    com_prefixo = variante.com_prefixo
     dispositivo = getattr(embeddador, "dispositivo", None)
 
     resultado = Resultado(
-        modelo=modelo, dimensao=dimensao, versao=versao, lote_leitura=lote,
+        modelo=modelo, dimensao=dimensao, versao=variante.versao,
+        com_prefixo=com_prefixo, lote_leitura=lote,
         dispositivo=dispositivo.nome if dispositivo else "?",
         precisao=getattr(embeddador, "precisao", "?"),
         lote_placa=getattr(embeddador, "lote", 0),
     )
+    if modelo != variante.modelo:
+        raise ValueError(
+            f"o embeddador é {modelo!r} e a variante diz {variante.modelo!r} — "
+            f"não são o mesmo experimento."
+        )
     if embeddador.dimensao != dimensao:
         raise ValueError(
             f"o modelo devolve {embeddador.dimensao} dimensões e a tabela "
@@ -349,10 +366,11 @@ def embeddar(
         )
 
     inicio_lista = time.monotonic()
-    lista = pendentes(conn, versao, modelo, dimensao, secoes_fora)
+    lista = pendentes(conn, variante, secoes_fora)
     resultado.segundos_lista = time.monotonic() - inicio_lista
-    resultado.ja_existiam = ja_escritos(conn, modelo, dimensao)
-    resultado.total_no_recorte = embedding.chunks_a_embeddar(conn, versao, secoes_fora)
+    resultado.ja_existiam = ja_escritos(conn, variante)
+    resultado.total_no_recorte = embedding.chunks_a_embeddar(
+        conn, variante.versao, secoes_fora)
     resultado.a_fazer = len(lista)
     if limite is not None:
         lista = lista[:limite]
@@ -397,10 +415,12 @@ def embeddar(
         marca = time.monotonic()
         with conn.cursor() as cur:
             with cur.copy(
-                f"COPY {tabela} (chunk_id, modelo, embedding) FROM STDIN"
+                f"COPY {tabela} (chunk_id, modelo, versao_pipeline, com_prefixo,"
+                f" embedding) FROM STDIN"
             ) as copia:
                 for chunk_id, vetor in zip(ids, vetores):
-                    copia.write_row((chunk_id, modelo, vetor_para_texto(vetor)))
+                    copia.write_row((chunk_id, modelo, variante.versao,
+                                     com_prefixo, vetor_para_texto(vetor)))
         conn.commit()
         resultado.segundos_escrita += time.monotonic() - marca
 
@@ -441,8 +461,7 @@ SELECT_AMOSTRA_ESCRITA = """
 SELECT c.id, c.prefixo_contextual, c.texto, e.embedding::text
   FROM {tabela} e
   JOIN acordao_chunks c ON c.id = e.chunk_id
- WHERE e.modelo = %(modelo)s
-   AND c.versao_pipeline = %(versao)s
+ WHERE {predicado}
    AND NOT (c.secao = ANY(%(fora)s))
  ORDER BY md5(e.chunk_id::text)
  LIMIT %(quantos)s
@@ -456,10 +475,8 @@ def texto_para_vetor(texto: str) -> list[float]:
 def conferir_ida_e_volta(
     conn,
     embeddador,
-    versao: str,
-    dimensao: int | None = None,
+    variante: embedding.Variante,
     quantos: int = AMOSTRA_DA_CONFERENCIA,
-    com_prefixo: bool = True,
     secoes_fora: Sequence[str] = embedding.SECOES_FORA,
 ) -> IdaEVolta:
     """Reembedda uma amostra do que foi escrito e confere contra o banco.
@@ -475,20 +492,18 @@ def conferir_ida_e_volta(
        todos os outros da amostra. É o único jeito de pegar IDs e vetores
        embaralhados num laço em lote, e nenhuma chave estrangeira reclamaria.
     """
-    dimensao = dimensao or embeddador.dimensao
-    modelo = getattr(embeddador, "rotulo", None) or embeddador.nome
     with conn.cursor() as cur:
         cur.execute(
-            SELECT_AMOSTRA_ESCRITA.format(tabela=tabela_de(dimensao)),
-            {"modelo": modelo, "versao": versao, "fora": list(secoes_fora),
-             "quantos": quantos},
+            SELECT_AMOSTRA_ESCRITA.format(
+                tabela=variante.tabela, predicado=variante.predicado_em("e")),
+            {"fora": list(secoes_fora), "quantos": quantos},
         )
         linhas = cur.fetchall()
     if not linhas:
         return IdaEVolta()
 
     calculados = embeddador.documentos([
-        embedding.texto_do_chunk(prefixo, texto, com_prefixo)
+        embedding.texto_do_chunk(prefixo, texto, variante.com_prefixo)
         for _, prefixo, texto, _ in linhas
     ])
     do_banco = [texto_para_vetor(linha[3]) for linha in linhas]
@@ -516,6 +531,7 @@ class Indice:
     nome: str = ""
     tabela: str = ""
     modelo: str = ""
+    variante: str = ""
     m: int = 16
     ef_construction: int = 64
     linhas: int = 0
@@ -534,8 +550,7 @@ def indice_existe(conn, nome: str) -> bool:
 
 def criar_indice(
     conn,
-    modelo: str,
-    dimensao: int,
+    variante: embedding.Variante,
     m: int = 16,
     ef_construction: int = 64,
     memoria: str = "2GB",
@@ -552,26 +567,26 @@ def criar_indice(
     * **`maintenance_work_mem` elevado só nesta sessão** (§14.1, 2ª alavanca):
       sem isso o `CREATE INDEX` constrói em disco, e a construção em disco do
       HNSW não é um pouco mais lenta, é outra ordem de grandeza;
-    * **índice parcial por modelo** ([D-004](../../docs/DECISOES.md)): dois
-      modelos convivem na mesma tabela e cada um tem o seu, o perdedor sai com
-      um `DELETE` mais um `DROP INDEX`.
+    * **índice parcial por variante** ([D-004](../../docs/DECISOES.md), estendido
+      na etapa 8): modelo, versão de chunking e prefixo convivem na mesma tabela
+      e cada experimento tem o seu, o perdedor sai com um `DELETE` mais um
+      `DROP INDEX`.
 
-    O nome do modelo entra no predicado como **literal**, e não como parâmetro.
-    Não é descuido: o Postgres só usa um índice parcial quando consegue provar o
-    predicado na hora de planejar, e um parâmetro ligado pode não estar
-    disponível ali. Com literal, a prova é trivial — e o valor vem de
-    `embedding.MODELOS`, não do que alguém digitou.
+    O predicado entra como **literal**, e não como parâmetro. Não é descuido: o
+    Postgres só usa um índice parcial quando consegue provar o predicado na hora
+    de planejar, e um parâmetro ligado pode não estar disponível ali. Com
+    literal, a prova é trivial — e a string sai de `Variante.predicado`, a mesma
+    que a busca usa, validada contra `embedding.MODELOS`.
     """
-    if modelo not in embedding.MODELOS:
-        raise ValueError(f"modelo desconhecido: {modelo!r}")
-    tabela = tabela_de(dimensao)
-    nome = nome_do_indice(dimensao, modelo)
-    indice = Indice(nome=nome, tabela=tabela, modelo=modelo, m=m,
+    tabela = variante.tabela
+    nome = nome_do_indice(variante)
+    indice = Indice(nome=nome, tabela=tabela, modelo=variante.modelo,
+                    variante=variante.rotulo, m=m,
                     ef_construction=ef_construction, memoria=memoria,
                     workers=workers)
 
     with conn.cursor() as cur:
-        cur.execute(f"SELECT count(*) FROM {tabela} WHERE modelo = %s", (modelo,))
+        cur.execute(f"SELECT count(*) FROM {tabela} WHERE {variante.predicado}")
         indice.linhas = cur.fetchone()[0]
 
     if indice_existe(conn, nome):
@@ -596,7 +611,7 @@ def criar_indice(
             f"CREATE INDEX {nome} ON {tabela}"
             f" USING hnsw (embedding halfvec_cosine_ops)"
             f" WITH (m = {int(m)}, ef_construction = {int(ef_construction)})"
-            f" WHERE modelo = '{modelo}'"
+            f" WHERE {variante.predicado}"
         )
         indice.segundos = time.monotonic() - inicio
     conn.commit()
@@ -631,6 +646,10 @@ def relatorio(resultado: Resultado, cobertura_: Sequence[tuple] = ()) -> str:
         f"  tabela .............. {tabela_de(resultado.dimensao)}  (halfvec, P-1/§2.6)",
         f"  dispositivo ......... {resultado.dispositivo} em {resultado.precisao}",
         f"  chunking ............ {resultado.versao}",
+        f"  prefixo contextual .. "
+        + ("sim (D-002)" if resultado.com_prefixo
+           else "NÃO — esta variante mede D-002, e os vetores dela não são os"
+                " mesmos da rodada com prefixo"),
         f"  recorte de P-3 ...... {resultado.total_no_recorte:,} chunks "
         f"(corpus menos {', '.join(embedding.SECOES_FORA)})",
         f"  já existiam ......... {resultado.ja_existiam:,}",
@@ -712,7 +731,8 @@ def relatorio_do_indice(indice: Indice) -> str:
         "",
         f"  índice .............. {indice.nome}"
         + ("  (já existia; nada foi feito)" if indice.ja_existia else ""),
-        f"  tabela .............. {indice.tabela}, parcial em modelo = {indice.modelo}",
+        f"  tabela .............. {indice.tabela}",
+        f"  parcial em .......... {indice.variante or indice.modelo}",
         f"  parâmetros .......... m = {indice.m}, ef_construction = {indice.ef_construction}",
         f"  vetores indexados ... {indice.linhas:,}",
         f"  maintenance_work_mem  {indice.memoria} na sessão "

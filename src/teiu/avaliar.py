@@ -358,8 +358,8 @@ def uma_busca(
 
         def medir(caso: Caso):
             busca = busca_vetorial.buscar(
-                conn, caso.enunciado, embeddador=embeddador, versao=versao,
-                modelo=configuracao.modelo, k=profundidade,
+                conn, caso.enunciado, embeddador=embeddador,
+                variante=configuracao.variante, k=profundidade,
                 ef_search=configuracao.ef_search,
                 # `indice=""` é "esta rodada é a busca exata". Na etapa 6 isso
                 # era estado do banco — a rodada aconteceu antes de o índice
@@ -701,6 +701,8 @@ def _spec_da_config(rodada: Rodada, indice: int) -> dict:
                 "pesos": list(rodada.config.pesos), "k_rrf": rodada.config.k}
     if rodada.perna == "vetorial":
         return {**comum, "modelo": rodada.config.modelo,
+                "versao_chunking": rodada.config.versao,
+                "com_prefixo": rodada.config.com_prefixo,
                 "ef_search": rodada.config.ef_search,
                 "indice": rodada.config.indice}
     return {**comum, "limiar": rodada.config.limiar,
@@ -716,9 +718,16 @@ def _config_do_spec(spec: dict):
             k=spec["k_rrf"],
         )
     if spec.get("perna", "lexical") == "vetorial":
+        # `versao_chunking` e `com_prefixo` só existem a partir da etapa 8. Um
+        # `.json` das etapas 6 ou 7 volta com os padrões, que são os valores que
+        # aquela rodada de fato usou — a leitura por nome com padrão é o que
+        # permite a régua da fase continuar sendo relida sem ser reescrita.
+        meta = spec.get("meta") or {}
         return busca_vetorial.Configuracao(
             modelo=spec["modelo"], ef_search=spec["ef_search"],
             indice=spec.get("indice"),
+            versao=spec.get("versao_chunking") or meta.get("versao") or "",
+            com_prefixo=spec.get("com_prefixo", True),
         )
     return Configuracao(teto=spec["teto"], limiar=spec["limiar"],
                         termos=spec["termos"])
@@ -765,7 +774,10 @@ def carregar_execucao(destino: Path) -> tuple[list[Rodada], dict]:
     por_cfg: dict[str, Rodada] = {}
     for spec in meta["configuracoes"]:
         por_cfg[spec["cfg"]] = Rodada(
-            config=_config_do_spec(spec),
+            # A versão de chunking da execução inteira desce para o spec: um
+            # `.json` anterior à etapa 8 não a tem por configuração, mas a tem
+            # no meta, e é dali que a variante daquela rodada se reconstrói.
+            config=_config_do_spec({**spec, "meta": meta}),
             segundos=spec["segundos"],
             de_arquivo=base.name,
         )
@@ -803,7 +815,8 @@ def carregar_execucao(destino: Path) -> tuple[list[Rodada], dict]:
 
 # ------------------------------------------------------------------ relatório
 
-def cabecalho(conn, versao: str, ano_inicial: int | None = None) -> dict:
+def cabecalho(conn, versao: str, ano_inicial: int | None = None,
+              variantes: Sequence = ()) -> dict:
     """Os carimbos que §11 exige em todo relatório de avaliação.
 
     Data do corpus, procedência do gabarito, versão do chunking e estado da
@@ -837,25 +850,56 @@ def cabecalho(conn, versao: str, ano_inicial: int | None = None) -> dict:
     from . import busca_vetorial as bv
     from . import embedding as emb
 
-    modelo = config.MODELO_EMBEDDING
-    no_recorte = emb.chunks_a_embeddar(conn, versao)
-    vetores = bv.quantos_vetores(conn, modelo)
-    dados["vetores"] = {
-        "modelo": modelo,
-        "dimensao": emb.MODELOS[modelo].dimensao if modelo in emb.MODELOS else 0,
-        "vetores": vetores,
-        "recorte": no_recorte,
-        "completo": vetores >= no_recorte,
-        "indice": bv.existe_indice(conn, modelo),
-        "fora": list(emb.SECOES_FORA),
-    }
+    # As variantes vêm das rodadas, e não da configuração padrão. Até a etapa 7
+    # dava na mesma — havia uma só. A partir da etapa 8 o cabeçalho tem de dizer
+    # quantos vetores e que índice **cada** experimento do relatório tinha, ou
+    # ele estaria carimbando o estado de um e descrevendo os números de outro.
+    if not variantes:
+        variantes = (emb.Variante(config.MODELO_EMBEDDING, versao),)
+    dados["vetores"] = []
+    for variante in variantes:
+        no_recorte = emb.chunks_a_embeddar(conn, variante.versao)
+        vetores = bv.quantos_vetores(conn, variante)
+        dados["vetores"].append({
+            "modelo": variante.modelo,
+            "rotulo": variante.rotulo,
+            "dimensao": variante.dimensao,
+            "vetores": vetores,
+            "recorte": no_recorte,
+            "completo": vetores >= no_recorte,
+            "indice": bv.existe_indice(conn, variante),
+            "fora": list(emb.SECOES_FORA),
+        })
     return dados
+
+
+# Largura da coluna de rótulo nas tabelas. Era 22 até a etapa 7, e a etapa 8 a
+# alargou por necessidade, não por gosto: com três variantes de embedding no
+# mesmo relatório, `multilingual-e5-small · ef 1000` e a mesma coisa com outro
+# alvo de chunk truncavam para a **mesma** string. Duas linhas indistinguíveis
+# numa tabela de comparação são pior do que uma tabela feia.
+LARGURA_ROTULO = 26
+
+
+def rotulo_curto(indice: int, rodada) -> str:
+    """`A · e5s a1800 · ef 1000` — o nome de uma rodada na coluna da tabela.
+
+    Existe como função por dois motivos, e o segundo custou uma rodada. O
+    primeiro é que a etapa 8 pôs variantes no rótulo e a truncagem passou a
+    poder apagar justamente o que distingue duas linhas. O segundo é que o corte
+    estava escrito à mão em quatro lugares, com o número 22 repetido — e trocar
+    o número por uma constante dentro de uma f-string aninha chaves, que o
+    Python lê como conjunto e não como índice de fatia. O relatório inteiro
+    morria na última tabela, depois da varredura já ter rodado.
+    """
+    return f"{chr(65 + indice)} · {rodada.rotulo or rodada.descricao}"[
+        :LARGURA_ROTULO]
 
 
 def _linha_metricas(nome: str, r: Resumo, ks: Sequence[int] = KS) -> str:
     recalls = " ".join(f"{100 * r.recall[j]:>5.1f}%" for j in ks)
     return (
-        f"  {nome:<22} {r.consultas:>6,} | {recalls} {r.mrr:>6.3f} {r.ndcg:>7.3f}"
+        f"  {nome:<{LARGURA_ROTULO}} {r.consultas:>6,} | {recalls} {r.mrr:>6.3f} {r.ndcg:>7.3f}"
         f" | {100 * r.recall_trecho[ks[-1]]:>6.1f}% {r.ndcg_trecho:>7.3f}"
         f" | {r.mediana:>7.2f}s {r.p95:>7.2f}s {r.pior:>7.2f}s"
     )
@@ -864,7 +908,7 @@ def _linha_metricas(nome: str, r: Resumo, ks: Sequence[int] = KS) -> str:
 def _cabecalho_metricas(ks: Sequence[int] = KS, k: int = busca_lexical.K) -> str:
     recalls = " ".join(f"{'r@' + str(j):>6}" for j in ks)
     return (
-        f"  {'':<22} {'consul':>6} | {recalls} {'MRR':>6} {'nDCG10':>7}"
+        f"  {'':<{LARGURA_ROTULO}} {'consul':>6} | {recalls} {'MRR':>6} {'nDCG10':>7}"
         f" | {'r@' + str(k):>7} {'nDCG10':>7} | {'mediana':>8} {'p95':>8} {'pior':>8}"
     )
 
@@ -882,7 +926,15 @@ def relatorio(
     titulo: str = "",
     extra: str = "",
 ) -> str:
-    dados = cabecalho(conn, versao, ano_inicial)
+    # Uma entrada por variante distinta entre as rodadas vetoriais, na ordem em
+    # que aparecem. `dict.fromkeys` porque cinco `ef_search` do mesmo
+    # experimento são cinco rodadas e **uma** variante — repetir o bloco cinco
+    # vezes seria ruído com cara de informação.
+    variantes = tuple(dict.fromkeys(
+        r.config.variante for r in rodadas
+        if r.perna == "vetorial" and hasattr(r.config, "variante")
+    ))
+    dados = cabecalho(conn, versao, ano_inicial, variantes)
     df = dados["df"]
     gab = dados["gabarito"]
     principal = rodadas[0]
@@ -927,23 +979,29 @@ def relatorio(
            if aquecimento.latencias else ""),
     ]
     if vetoriais:
-        vetor = dados["vetores"]
-        indice = vetor["indice"] or (
-            "AUSENTE — busca exata por varredura; a latência não é a do sistema"
-        )
+        for vetor in dados["vetores"]:
+            indice = vetor["indice"] or (
+                "AUSENTE — busca exata por varredura; a latência não é a do sistema"
+            )
+            linhas += [
+                f"  variante ............ {vetor['rotulo']} — "
+                f"{vetor['dimensao']} dim, halfvec (P-1/§2.6)",
+                f"    vetores no banco .. {vetor['vetores']:,} de "
+                f"{vetor['recorte']:,} chunks do recorte de P-3"
+                + ("" if vetor["completo"] else "  !! COBERTURA INCOMPLETA"),
+                f"    índice ............ {indice}",
+            ]
         linhas += [
-            f"  modelo · dimensão ... {vetor['modelo']} — {vetor['dimensao']} dim, "
-            "halfvec (P-1/§2.6)",
-            f"  vetores no banco .... {vetor['vetores']:,} de "
-            f"{vetor['recorte']:,} chunks do recorte de P-3"
-            + ("" if vetor["completo"] else "  !! COBERTURA INCOMPLETA"),
-            f"  índice .............. {indice}",
             "  ef_search ........... "
             # "exata" e não o número: a perna sem índice tem um `ef_search`
             # gravado, ele só não é usado por ninguém. Imprimir 300 ali seria
             # carimbar um parâmetro que aquela rodada não obedeceu.
-            + ", ".join("exata" if r.config.exata else str(r.config.ef_search)
-                        for r in vetoriais)
+            # `dict.fromkeys` e não `set`: a ordem é a das rodadas, e o mesmo
+            # `ef_search` aparece duas vezes quando a etapa compara a variante
+            # nova com a mesma perna relida de um material (etapa 8).
+            + ", ".join(dict.fromkeys(
+                "exata" if r.config.exata else str(r.config.ef_search)
+                for r in vetoriais))
             + f"  (efetivo; o piso é o próprio k de leitura, {profundidade})",
             "  recorte de P-3 ...... corpus menos "
             + ", ".join(vetor["fora"])
@@ -951,7 +1009,7 @@ def relatorio(
         ]
     else:
         linhas += [
-            "  modelo · dimensão ... —  (perna vetorial: etapa 6)",
+            "  variante ............ —  (perna vetorial: etapa 6)",
             "  precisão ............ —  (fp16/fp32: etapa 5)",
             "  recorte de P-3 ...... —  (a perna lexical cobre todas as seções)",
         ]
@@ -1001,7 +1059,7 @@ def relatorio(
     ]
     for indice, rodada in enumerate(rodadas):
         linhas.append(_linha_metricas(
-            f"{chr(65 + indice)} · {rodada.rotulo or rodada.descricao}"[:22],
+            rotulo_curto(indice, rodada),
             resumir(rodada.medidas, k),
         ))
 
@@ -1009,7 +1067,7 @@ def relatorio(
         linhas += [
             "",
             "Diferença entre as configurações, pareada consulta a consulta (McNemar)",
-            f"  {'':<22} {'perdeu':>7} {'ganhou':>7} {'z':>7}   leitura",
+            f"  {'':<{LARGURA_ROTULO}} {'perdeu':>7} {'ganhou':>7} {'z':>7}   leitura",
         ]
         for indice, rodada in enumerate(rodadas[1:], start=1):
             perdidas, ganhas = discordancias(medidas, rodada.medidas, k)
@@ -1026,12 +1084,12 @@ def relatorio(
         "Onde está o acórdão certo quando não está no topo — recuperação contra",
         "ordenação. A última linha é o teto desta perna na profundidade lida:",
         "nenhum re-ranqueamento sobe o que não foi trazido.",
-        f"  {'':<22}" + "".join(f" {chr(65 + i):>8}" for i in range(len(rodadas))),
+        f"  {'':<{LARGURA_ROTULO}}" + "".join(f" {chr(65 + i):>8}" for i in range(len(rodadas))),
     ]
     profundos = [recall_profundo(r.medidas, (k, 50, 100)) for r in rodadas]
     for indice, (nome, _) in enumerate(profundos[0]):
         valores = "".join(f" {100 * p[indice][1]:>7.1f}%" for p in profundos)
-        linhas.append(f"  {nome:<22}{valores}")
+        linhas.append(f"  {nome:<{LARGURA_ROTULO}}{valores}")
 
     linhas += [
         "",
@@ -1041,21 +1099,21 @@ def relatorio(
     grupos = por_colegiado(medidas)
     for nome, subconjunto in sorted(grupos.items(),
                                     key=lambda par: -len(par[1])):
-        linhas.append(_linha_metricas(nome[:22], resumir(subconjunto, k)))
+        linhas.append(_linha_metricas(nome[:LARGURA_ROTULO], resumir(subconjunto, k)))
 
     linhas += [
         "",
         "Corte por seção do gold — o que testa P-3 diretamente",
         "  Uma tese com ouro em duas seções entra nas duas linhas; o recall de",
         "  trecho de cada linha só conta acertos nas faixas daquela seção.",
-        f"  {'seção':<22} {'teses':>7} | {'r@' + str(k) + ' acórd':>10}"
+        f"  {'seção':<{LARGURA_ROTULO}} {'teses':>7} | {'r@' + str(k) + ' acórd':>10}"
         f" {'r@' + str(k) + ' trecho':>11} {'MRR':>7}",
     ]
     for secao, subconjunto in sorted(por_secao_do_gold(medidas).items(),
                                      key=lambda par: -len(par[1])):
         parcial = resumir(subconjunto, k)
         linhas.append(
-            f"  {secao:<22} {len(subconjunto):>7,} | "
+            f"  {secao:<{LARGURA_ROTULO}} {len(subconjunto):>7,} | "
             f"{100 * parcial.recall[k]:>9.1f}% "
             f"{100 * recall_por_secao(subconjunto, secao, k):>10.1f}% "
             f"{parcial.mrr:>7.3f}"
@@ -1077,14 +1135,14 @@ def relatorio(
         linhas += [
             "",
             "Comportamento da perna lexical — o que cada configuração de fato procurou",
-            f"  {'':<22} {'termos':>7} {'candidat':>9} {'rasas':>6} {'vazias':>7}"
+            f"  {'':<{LARGURA_ROTULO}} {'termos':>7} {'candidat':>9} {'rasas':>6} {'vazias':>7}"
             f" {'reintro':>8} {'comuns':>7} {'minutos':>8}",
         ]
         for indice, rodada in lexicais:
             parcial = resumir(rodada.medidas, k)
             termos = metricas.percentil([m.termos for m in rodada.medidas], 0.5)
             linhas.append(
-                f"  {(chr(65 + indice) + ' · ' + (rodada.rotulo or rodada.descricao))[:22]:<22}"
+                f"  {rotulo_curto(indice, rodada):<{LARGURA_ROTULO}}"
                 f" {termos:>7.0f} {parcial.candidatos:>9,.0f} {parcial.rasas:>6,}"
                 f" {parcial.vazias:>7,} {parcial.reintroduzidas:>8,}"
                 f" {parcial.so_comuns:>7,} {rodada.segundos / 60:>8,.1f}"
@@ -1103,7 +1161,7 @@ def relatorio(
             "",
             "Comportamento da perna vetorial — onde o tempo foi, e quanto o índice",
             "de fato entregou",
-            f"  {'':<22} {'trechos':>8} {'acórdãos':>9} {'rasas':>6}"
+            f"  {'':<{LARGURA_ROTULO}} {'trechos':>8} {'acórdãos':>9} {'rasas':>6}"
             f" {'banco md':>9} {'embed md':>9} {'minutos':>8}",
         ]
         for indice, rodada in enumerate(rodadas):
@@ -1116,7 +1174,7 @@ def relatorio(
                 [m.segundos_embedding for m in rodada.medidas], 0.5
             )
             linhas.append(
-                f"  {(chr(65 + indice) + ' · ' + (rodada.rotulo or rodada.descricao))[:22]:<22}"
+                f"  {rotulo_curto(indice, rodada):<{LARGURA_ROTULO}}"
                 f" {trechos:>8,.0f} {acordaos:>9,.0f} {parcial.rasas:>6,}"
                 f" {parcial.mediana * 1000:>8,.0f}ms {embed * 1000:>8,.1f}ms"
                 f" {rodada.segundos / 60:>8,.1f}"
@@ -1137,10 +1195,10 @@ def relatorio(
         linhas += [
             "Latência ao longo da rodada — o banco esquenta enquanto ela roda, e",
             "uma mediana única esconderia isso:",
-            f"  {'trecho da rodada':<22} {'consultas':>9} {'mediana':>9} {'p95':>9}",
+            f"  {'trecho da rodada':<{LARGURA_ROTULO}} {'consultas':>9} {'mediana':>9} {'p95':>9}",
         ]
         for nome, quantas, mediana, p95 in metades:
-            linhas.append(f"  {nome:<22} {quantas:>9,} {mediana:>8.2f}s {p95:>8.2f}s")
+            linhas.append(f"  {nome:<{LARGURA_ROTULO}} {quantas:>9,} {mediana:>8.2f}s {p95:>8.2f}s")
         linhas.append("")
 
     if sem_gold:
