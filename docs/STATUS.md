@@ -5,8 +5,7 @@
 > Histórico de levas anteriores a "Onde parou": `git log`, [DECISOES.md](DECISOES.md).
 
 **Última atualização:** 2026-08-19 18:20
-**Commit:** a anotar no commit desta leva — Fase 2 etapa 9: filtros dentro de cada perna, e a
-desnormalização de P-7 não se paga
+**Commit:** b79413e — Fase 2 etapa 9: filtro dentro de cada perna, e a desnormalização não se paga
 
 ## Onde parou
 
