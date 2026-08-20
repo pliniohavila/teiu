@@ -290,7 +290,14 @@ previa para o inteiro teor e resolveram o agrupamento que P-6 daquela fase adiou
 - [x] Cada resultado exibe a âncora completa de JUR07: acórdão, colegiado, relator, data, trecho literal e
   link permanente. *(Etapa 1. E onde o dado do TCU não tem o campo — 185 acórdãos sem processo, 31 sem data
   —, a tela **diz que falta** em vez de renderizar um `href` que abre uma página de erro do tribunal.)*
-- [ ] **Entrega:** produto utilizável por quem não fala HTTP.
+- [x] **Entrega:** produto utilizável por quem não fala HTTP. *(`./teiu servir` e `http://127.0.0.1:8000/`.
+  As seis afirmações do critério de pronto de [§1 da fase](plano-fase-3.md) são verificáveis comando a
+  comando, e a mais importante delas é a nº 6: a página HTML e a resposta JSON são comparadas **item a
+  item** em teste, porque as duas leem a mesma query string e chamam a mesma `busca.hibrida`. **Os 315
+  testes passam e as 19 invariantes também** — a nova confere que o destaque, que reescreve o texto por
+  definição, não o altera. E a entrega vem com um número desconfortável que a fase mediu e não consertou:
+  a busca custa **p50 de 3,46 s e p95 de 7,70 s** sobre enunciados do gabarito, com 78% na perna lexical
+  desde [D-037](DECISOES.md) — a tela declara a espera em vez de escondê-la.)*
 
 ### Fase 4 — Linhas de entendimento *(JUR05, JUR06, JUR08)*
 

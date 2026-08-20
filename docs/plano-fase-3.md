@@ -40,6 +40,18 @@ de usuário, nenhum histórico de busca persistido. E **não conserta a perna le
 que a etapa 10 localizou lá continuam lá; o que esta fase faz é medir o que essa lentidão significa para
 alguém que está olhando a tela, que é uma pergunta diferente e ainda não respondida.
 
+> **As seis afirmações são verificáveis desde 19/08/2026** — ver [§15](#15-resultados-por-etapa) e
+> [D-039](DECISOES.md).
+>
+> | | como se verifica hoje |
+> |---|---|
+> | 1 | `./teiu servir` e `http://127.0.0.1:8000/`: buscar, filtrar, paginar e ler são formulários e links comuns; `test_a_tela_funciona_sem_javascript` exercita os quatro sem motor de JS |
+> | 2 | os dez campos da âncora em `_resultados.html`, e `test_a_ausencia_aparece_na_tela_e_nao_so_no_modulo` provando que os 185 sem processo dizem "sem link permanente" |
+> | 3 | `ts_headline` com a `tsquery` da própria perna, e as duas frases separadas em `ap.tem_marca` / `ap.procedencia` — §2.5 mediu por que separá-las |
+> | 4 | a pior seção do corpus (2.151.868 chars) abre em **9.542 B** contra 2.217.723 B — etapa 3 |
+> | 5 | `./teiu servir --aferir --url … --html`, com os dois modos intercalados — etapa 4. E o número honesto de espera é o de §2.6, não o da tabela quente |
+> | 6 | `test_a_interface_e_a_api_devolvem_a_mesma_pagina`, comparando a página HTML com a JSON offset a offset, sobre o mesmo corpus |
+
 ---
 
 ## 2. Medições novas, feitas para escrever este plano
