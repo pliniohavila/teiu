@@ -123,6 +123,12 @@ class Item:
     rrf: float
     lexico: Posicao | None = None
     vetorial: Posicao | None = None
+    # O mesmo texto de `trecho`, com os termos que casaram cercados por
+    # `MARCA_INICIO`/`MARCA_FIM` — `None` quando ninguém pediu destaque, e igual
+    # a `trecho` (sem marca nenhuma) quando pediram e nada casou. As três coisas
+    # são estados distintos, e §2.5 mediu que a terceira acontece em um quarto
+    # dos trechos de uma página.
+    destaque: str | None = None
 
 
 @dataclass
@@ -176,6 +182,58 @@ class Resposta:
         trechos quantos pediu? Se sim, ela parou por limite e não por falta.
         """
         return any(perna.trechos >= self.teto for perna in self.pernas)
+
+
+# --------------------------------------------------------------- o destaque
+
+# O sentinela que o Postgres põe em volta do que casou. Dois caracteres de
+# controle, e não `<mark>`: o texto do acórdão é escapado para HTML **depois**
+# de o banco marcar, e um marcador feito de `<` e `>` seria escapado junto,
+# aparecendo como texto na tela. Conferido no corpus: STX e ETX não ocorrem em
+# nenhum dos 1.224.449 chunks.
+MARCA_INICIO = "\x02"
+MARCA_FIM = "\x03"
+
+# `HighlightAll` é o que torna o destaque compatível com a invariante da Fase 1.
+# O padrão do `ts_headline` é devolver **fragmentos** com elisões, e aí o texto
+# na tela deixaria de ser `secao.texto[char_inicio:char_fim]` — a âncora de JUR07
+# passaria a apontar para um recorte que a página não mostra inteiro. Com
+# `HighlightAll`, tirar as marcas devolve o literal, byte a byte: conferido em
+# 300 chunks, 300 iguais, e é o que a invariante 19 de `./teiu verificar` refaz.
+OPCOES_DESTAQUE = (f"HighlightAll=TRUE, StartSel={MARCA_INICIO}, "
+                   f"StopSel={MARCA_FIM}")
+
+SELECT_DESTAQUE = f"""
+SELECT c.id, ts_headline('pt_unaccent', c.texto, %(consulta)s::tsquery,
+                         '{OPCOES_DESTAQUE}')
+  FROM acordao_chunks c
+ WHERE c.id = ANY(%(ids)s)
+"""
+
+
+def destacar(conn, chunk_ids: Sequence, tsquery: str) -> dict:
+    """Marca, em cada trecho da página, o que a perna lexical de fato casou.
+
+    **O mesmo analisador que casou é o que destaca** — P-3. Destacar por
+    substring em Python marcaria "licitação" e não "licitações", que é
+    justamente o que a radicalização do Postgres casou: o destaque estaria
+    mentindo sobre o motivo do resultado, e o motivo do resultado é o que este
+    projeto existe para conseguir mostrar.
+
+    `%(consulta)s::tsquery` e **nunca** `to_tsquery`: os lexemas já vêm
+    radicalizados da seleção por raridade. É a armadilha do topo de
+    [`busca_lexical`](busca_lexical.py), e ela não dá erro — dá um destaque
+    plausível e quase vazio.
+
+    Custa 6 ms sobre os 20 chunks de uma página (§2.5), contra 574 ms se fosse
+    aplicado à seção inteira. É por isso que ele é do chunk.
+    """
+    if not chunk_ids or not tsquery:
+        return {}
+    with conn.cursor() as cur:
+        cur.execute(SELECT_DESTAQUE,
+                    {"consulta": tsquery, "ids": [str(i) for i in chunk_ids]})
+        return {chunk_id: marcado for chunk_id, marcado in cur.fetchall()}
 
 
 # ------------------------------------------------------------- a hidratação
@@ -246,6 +304,7 @@ def hibrida(
     quantos_termos: int = busca_lexical.TERMOS,
     teto: int | None = busca_lexical.TETO,
     total_chunks: int | None = None,
+    destaque: bool = False,
 ) -> Resposta:
     """As duas pernas, a fusão e uma página dela — o caminho que a API serve.
 
@@ -277,6 +336,7 @@ def hibrida(
     pesos_usados: list[float] = []
     lexico: dict = {}
     vetorial: dict = {}
+    tsquery = ""
 
     if peso_lexical:
         busca = busca_lexical.buscar(
@@ -288,6 +348,7 @@ def hibrida(
         pesos_usados.append(peso_lexical)
         lexico = {t.chunk_id: Posicao(i, t.escore)
                   for i, t in enumerate(busca.trechos, start=1)}
+        tsquery = busca.tsquery
         resposta.pernas.append(Perna(
             nome="lexical", trechos=len(busca.trechos), segundos=busca.segundos,
             detalhe={
@@ -349,6 +410,15 @@ def hibrida(
 
     fatia = ordem[(pagina - 1) * tamanho: pagina * tamanho]
     hidratados = hidratar(conn, fatia)
+    # O destaque é da **página**, e depois da hidratação: marcar os 400
+    # candidatos para mostrar 20 seria o mesmo erro que `com_texto=False` evita
+    # nas pernas, com o `ts_headline` cobrando por cima.
+    #
+    # Sem perna lexical não há `tsquery`, e aí `marcados` fica vazio e todo item
+    # sai com `destaque=None`. É o estado certo: "ninguém procurou termo neste
+    # trecho" não é o mesmo que "procurou e não achou", e a tela diz coisas
+    # diferentes nos dois casos (§2.5).
+    marcados = destacar(conn, fatia, tsquery) if destaque else {}
     for chave in fatia:
         dados = hidratados.get(chave)
         if dados is None:
@@ -359,7 +429,8 @@ def hibrida(
             continue
         resposta.itens.append(Item(
             rrf=escores.get(chave, 0.0),
-            lexico=lexico.get(chave), vetorial=vetorial.get(chave), **dados,
+            lexico=lexico.get(chave), vetorial=vetorial.get(chave),
+            destaque=marcados.get(chave), **dados,
         ))
 
     # Quando a página **é** o conjunto inteiro, os acórdãos já estão hidratados e

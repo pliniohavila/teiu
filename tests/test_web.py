@@ -119,6 +119,85 @@ def test_a_paginacao_marca_o_salto_e_some_quando_ha_uma_pagina_so():
     assert ap.paginacao(10, 40) == [1, None, 8, 9, 10, 11, 12, None, 40]
 
 
+# ----------------------------------------------- o destaque (P-3, etapa 2)
+
+def _marcado(texto: str) -> str:
+    """O mesmo formato que o `ts_headline` devolve, sem precisar do Postgres."""
+    return texto.replace("[", mod_busca.MARCA_INICIO).replace(
+        "]", mod_busca.MARCA_FIM)
+
+
+def test_o_destaque_quebrado_em_pedacos_remonta_o_trecho_literal():
+    """A metade em Python da invariante 19: montar a tela não pode perder nem
+    acrescentar caractere.
+
+    A outra metade — que o `ts_headline` devolve o texto inteiro — é a checagem
+    "destaque não altera o texto" de `./teiu verificar`. As duas juntas cobrem o
+    caminho: banco → marcação → pedaços → tela.
+    """
+    trecho = "houve sobrepreco no contrato"
+    item = _item(trecho=trecho, destaque=_marcado("houve [sobrepreco] no contrato"))
+    partes = ap.partes_do_destaque(item)
+    assert "".join(texto for texto, _ in partes) == trecho
+    assert [texto for texto, casou in partes if casou] == ["sobrepreco"]
+
+
+def test_marca_aberta_nao_engole_texto():
+    """Não deveria acontecer, e se acontecer o texto tem de aparecer inteiro.
+
+    Perder caractere de acórdão na tela quebraria a invariante 19 de propósito —
+    e o modo de falha de um parser de marcação é justamente comer o resto da
+    string quando o fechamento não vem.
+    """
+    item = _item(trecho="aberta sem fim",
+                 destaque=mod_busca.MARCA_INICIO.join(["aberta ", "sem fim"]))
+    assert "".join(t for t, _ in ap.partes_do_destaque(item)) == "aberta sem fim"
+
+
+def test_sem_destaque_pedido_o_trecho_sai_inteiro_e_sem_marca():
+    """Três estados distintos, e §2.5 mediu que o terceiro é um quarto da
+    página: ninguém pediu marca; pediram e casou; pediram e não casou."""
+    assert ap.partes_do_destaque(_item(destaque=None)) == [("…", False)]
+    assert not ap.tem_marca(_item(destaque=None))
+    assert not ap.tem_marca(_item(trecho="nada", destaque="nada")), (
+        "pediu e não casou não é o mesmo que não pediu, mas também não é marca")
+    assert ap.tem_marca(_item(trecho="x", destaque=_marcado("[x]")))
+
+
+def test_o_destaque_marca_na_tela_e_nao_deixa_html_passar(cliente, conn):
+    """O caminho inteiro de P-3, com o Postgres marcando de verdade.
+
+    O `<b>` no corpus é o caso que o destaque poderia soltar: o texto é escapado
+    **depois** de o banco marcar, e um marcador feito de `<` e `>` sairia
+    escapado junto — ou, pior, o escape sairia depois da troca por `<mark>` e o
+    HTML do acórdão passaria.
+    """
+    from test_busca import _acordao
+    _acordao(conn, "Z", colegiado="Plenário Teste", data=date(2098, 6, 1),
+             textos=["<b>sobrepreco</b> apurado em obra"])
+    html = cliente.get("/", params={"q": "sobrepreco"}).text
+    assert "<mark>sobrepreco</mark>" in html
+    assert "<b>sobrepreco" not in html
+    assert "&lt;b&gt;" in html
+
+
+def test_a_api_so_devolve_destaque_a_pedido(cliente, conn):
+    """§9 do plano: acréscimo compatível é a afirmação que mais fácil se quebra
+    sem ninguém ver. Sem o parâmetro, a resposta é a da etapa 10 — campo a
+    campo, e não "campo a campo se você ignorar um campo novo"."""
+    _corpus(conn)
+    sem = cliente.get("/busca", params={"q": "sobrepreco", "tamanho": 2}).json()
+    com = cliente.get("/busca", params={"q": "sobrepreco", "tamanho": 2,
+                                        "destaque": 1}).json()
+    assert sem["itens"] and com["itens"]
+    assert all("destaque" not in item for item in sem["itens"])
+    assert all("destaque" in item for item in com["itens"])
+    for a, b in zip(sem["itens"], com["itens"]):
+        assert set(b) - set(a) == {"destaque"}
+        assert b["destaque"].replace(mod_busca.MARCA_INICIO, "").replace(
+            mod_busca.MARCA_FIM, "") == a["trecho"]
+
+
 # ------------------------------------ a query string fecha o ciclo (P-2)
 
 def _reler(query: str) -> par.Parametros:

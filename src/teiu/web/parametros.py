@@ -53,6 +53,9 @@ class Parametros:
     ef_search: int = busca_vetorial.EF_SEARCH
     pesos: tuple[float, float] = fusao.PESOS
     k_rrf: int = fusao.K_RRF
+    # Fora por padrão na API e sempre ligado na interface — e é acréscimo, não
+    # mudança: sem o parâmetro, a resposta JSON é campo a campo a da etapa 10.
+    destaque: bool = False
 
     @property
     def tem_consulta(self) -> bool:
@@ -112,6 +115,7 @@ class Parametros:
             "ef_search": self.ef_search,
             "pesos": self.pesos,
             "k_rrf": self.k_rrf,
+            "destaque": self.destaque,
         }
 
     def com(self, **mudancas) -> "Parametros":
@@ -141,6 +145,8 @@ def parametros_de_busca(
     peso_lexical: float = Query(fusao.PESOS[0], ge=0),
     peso_vetorial: float = Query(fusao.PESOS[1], ge=0),
     k_rrf: int = Query(fusao.K_RRF, ge=1),
+    destaque: bool = Query(False, description="acrescenta a cada item o trecho "
+                                              "com os termos casados marcados"),
 ) -> Parametros:
     """A dependência que as duas rotas recebem. **O único lugar** que sabe o nome
     de um parâmetro de busca."""
@@ -153,4 +159,5 @@ def parametros_de_busca(
         ),
         pagina=pagina, tamanho=tamanho, recuperados=recuperados, apos=apos,
         ef_search=ef_search, pesos=(peso_lexical, peso_vetorial), k_rrf=k_rrf,
+        destaque=destaque,
     )

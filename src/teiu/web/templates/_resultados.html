@@ -48,7 +48,13 @@
       <p class="ausencia">{{ falta }}</p>
     {% endfor %}
 
-    <blockquote class="trecho">{{ item.trecho }}</blockquote>
+    {#
+      Cada pedaço é escapado pelo Jinja2 como qualquer outra variável. Não há
+      `|safe` nesta interface, e é de propósito: o texto do acórdão é conteúdo
+      de terceiro, e a única forma de nunca escapá-lo errado é nunca montar HTML
+      com ele em Python (P-3, §6).
+    #}
+    <blockquote class="trecho">{% for texto, casou in ap.partes_do_destaque(item) %}{% if casou %}<mark>{{ texto }}</mark>{% else %}{{ texto }}{% endif %}{% endfor %}</blockquote>
 
     <div class="pe">
       <span class="porque" title="RRF {{ '%.4f'|format(item.rrf) }}">
@@ -56,6 +62,15 @@
         {%- if proc.lexico %} · termos {{ proc.lexico.posicao }}º{% endif %}
         {%- if proc.vetorial %} · semelhança {{ proc.vetorial.posicao }}º{% endif %}
       </span>
+      {#
+        Procedência e destaque são coisas separadas (§2.5): há trecho que contém
+        o termo e não veio da perna lexical, e trecho que veio dela sem o termo
+        aparecer neste pedaço do acórdão. Uma frase só para as duas seria a
+        mentira mais fácil desta fase.
+      #}
+      {% if not ap.tem_marca(item) %}
+        <span class="sem-marca">nenhum termo seu casa neste trecho</span>
+      {% endif %}
       <span class="offsets">chars {{ item.char_inicio }}–{{ item.char_fim }} da seção</span>
       {% set url = ap.link_permanente(ref) %}
       {% if url %}

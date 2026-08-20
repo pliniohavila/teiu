@@ -73,8 +73,13 @@ def _rotas(templates: Jinja2Templates, estado) -> APIRouter:
         """
         contexto = {"p": p, "resposta": None, "ordinais": {}}
         if p.tem_consulta:
+            # `destaque=True` fixo e não vindo da query string: uma tela sem
+            # destaque não é uma opção que alguém queira, e deixá-la
+            # configurável poria na URL um parâmetro que só serviria para
+            # produzir uma página pior. Na API ele é opcional porque lá o
+            # padrão tem de continuar sendo o da etapa 10.
             resposta = em_conexao(lambda conn: mod_busca.hibrida(
-                conn, p.consulta, **p.argumentos(estado)))
+                conn, p.consulta, **p.com(destaque=True).argumentos(estado)))
             contexto["resposta"] = resposta
             contexto["ordinais"] = apresentacao.ordinais(resposta.itens)
         return templates.TemplateResponse(request, "busca.html", contexto)

@@ -19,7 +19,7 @@ from datetime import date
 from typing import Iterable, Sequence
 from urllib.parse import urlencode
 
-from ..busca import Item, Referencia
+from ..busca import MARCA_FIM, MARCA_INICIO, Item, Referencia
 
 # Como cada seção nativa do TCU se chama para quem não trabalha no tribunal. A
 # tabela é de apresentação e fica aqui, não em `config.SECOES`: aquela lista é a
@@ -130,6 +130,51 @@ def procedencia(item: Item) -> dict:
         "lexico": item.lexico,
         "vetorial": item.vetorial,
     }
+
+
+# -------------------------------------------------------------- o destaque
+
+def partes_do_destaque(item: Item) -> list[tuple[str, bool]]:
+    """O trecho quebrado em pedaços `(texto, casou)` — P-3, §6 do plano.
+
+    **Nenhum HTML é montado em Python.** A função devolve texto puro e um
+    booleano; quem põe o `<mark>` é o template, que escapa cada pedaço pelo
+    caminho normal do Jinja2. A alternativa — devolver uma string com `<mark>`
+    já dentro e marcá-la `|safe` — obrigaria este módulo a escapar o texto do
+    acórdão na mão, e o texto do acórdão é conteúdo de terceiro. Um `|safe` no
+    lugar errado é a falha mais barata de cometer e a mais cara de encontrar.
+
+    Sem destaque pedido (`destaque is None`), devolve o trecho literal inteiro
+    como um pedaço não marcado — a tela não muda, e é o estado de quem chamou
+    sem pedir marca.
+    """
+    texto = item.destaque if item.destaque is not None else item.trecho
+    partes: list[tuple[str, bool]] = []
+    for i, bloco in enumerate(texto.split(MARCA_INICIO)):
+        if i == 0:
+            if bloco:
+                partes.append((bloco, False))
+            continue
+        casado, sep, resto = bloco.partition(MARCA_FIM)
+        # Sem `MARCA_FIM` a marca ficou aberta — não deveria acontecer, e se
+        # acontecer o texto tem de aparecer inteiro em vez de sumir. Perder
+        # caractere de acórdão na tela quebraria a invariante 19 de propósito.
+        partes.append((casado, bool(sep)))
+        if resto:
+            partes.append((resto, False))
+    return partes or [("", False)]
+
+
+def tem_marca(item: Item) -> bool:
+    """Se algum termo casou **neste trecho**.
+
+    Diferente de "veio da perna lexical", e §2.5 mediu a diferença: o destaque
+    cobre 75% dos trechos de uma página e apenas 62,5% deles vieram da perna
+    lexical, o que quer dizer que há trecho com o termo dentro que não estava no
+    top-200 lexical. A tela precisa das duas frases separadas, porque juntá-las
+    produziria a mentira mais fácil desta fase.
+    """
+    return item.destaque is not None and MARCA_INICIO in item.destaque
 
 
 # ------------------------------------------------------------ os endereços

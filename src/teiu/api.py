@@ -82,7 +82,7 @@ def item_json(item: mod_busca.Item) -> dict:
     aquela perna não trouxe este chunk, que é diferente de tê-lo trazido com
     escore baixo.
     """
-    return {
+    dados = {
         "chunk_id": item.chunk_id,
         "secao_id": item.secao_id,
         "secao": item.secao,
@@ -101,6 +101,13 @@ def item_json(item: mod_busca.Item) -> dict:
                          if item.vetorial else None),
         },
     }
+    # A chave só existe quando alguém pediu `destaque=1`. É o que faz o
+    # acréscimo da Fase 3 ser compatível de verdade e não "compatível se você
+    # ignorar um campo novo": quem consome a API da etapa 10 recebe exatamente
+    # o que recebia, e §14 tem teste campo a campo para isso.
+    if item.destaque is not None:
+        dados["destaque"] = item.destaque
+    return dados
 
 
 def filtros_json(f: mod_filtros.Filtros) -> dict:

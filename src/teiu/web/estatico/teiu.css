@@ -142,7 +142,14 @@ button {
   font-size: .75rem; color: var(--tinta-fraca);
   border-top: 1px solid var(--linha); padding-top: .5rem;
 }
-.pe .sem-link { font-style: italic; }
+.pe .sem-link, .pe .sem-marca { font-style: italic; }
+
+mark {
+  background: var(--marca);
+  color: inherit;
+  padding: 0 .0625em;
+  border-radius: 2px;
+}
 
 /* ---------------------------------------------------------- a paginação */
 

@@ -507,10 +507,26 @@ inevitável:
 E uma invariante nova em `./teiu verificar`, na linhagem da nº 1 da etapa 10 — que é a única que executa em
 vez de consultar:
 
-19. **o que a tela mostra é o que o banco tem.** Três buscas de verdade pelo caminho da interface, e cada
-    trecho renderizado, com as marcas de destaque removidas, é `secao.texto[char_inicio:char_fim]`. É a
-    invariante da Fase 1 estendida ao último lugar onde ela ainda podia quebrar sem ninguém ver: o
-    destaque, que reescreve o texto por definição.
+19. **o que a tela mostra é o que o banco tem.** O destaque é a única coisa nesta plataforma que
+    **reescreve** o texto do acórdão antes de mostrá-lo, e é o último lugar onde a invariante da Fase 1
+    ainda podia quebrar sem ninguém ver.
+
+> **A etapa 2 a implementou em duas metades, e não numa.** A versão escrita acima — três buscas de verdade
+> pelo caminho da interface — repetiria as três buscas que a invariante nº 1 (etapa 10) já roda, dobrando
+> a parte cara de `./teiu verificar` para conferir uma propriedade que não depende da busca. As duas
+> metades que ficaram:
+>
+> * **no banco**, a checagem `destaque não altera o texto`: uma amostra de 2.000 chunks que casam com os
+>   oito lexemas mais frequentes da versão ativa — vindos de `lexema_df`, não de uma lista escrita à mão,
+>   que envelheceria com o corpus —, conferindo que tirar as marcas devolve `texto`. **1,41 s, zero
+>   divergências**; trocar `HighlightAll` por `MaxFragments` faz ela acusar **200 de 200**, que é a prova
+>   de que a checagem não é vazia;
+> * **no Python**, o teste de que os pedaços de `partes_do_destaque` remontam o trecho literal, marca
+>   aberta incluída.
+>
+> Amostra e não varredura, e a checagem não finge o contrário: o que pode quebrar aqui não é um chunk
+> específico, é a **opção** passada ao `ts_headline` — e um defeito de opção aparece nos dois mil
+> primeiros.
 
 ---
 
@@ -518,3 +534,63 @@ vez de consultar:
 
 *O que cada etapa de §13 mediu de fato, acrescentado conforme ela é executada. O "porquê" de cada decisão
 fica em [DECISOES.md](DECISOES.md); aqui ficam os números.*
+
+### Etapa 1 — O esqueleto servido ✅ *19/08/2026*
+
+`./teiu servir` sobe a interface em `/` e a API nas rotas de sempre, no mesmo processo. Módulo
+`src/teiu/web/` com `parametros`, `apresentacao`, `paginas`, os templates e uma folha de estilo.
+
+**O que a etapa mudou na API, e é o que P-2 obriga:** a assinatura de `GET /busca` saiu de `api.py` e virou
+`web.parametros.parametros_de_busca`, recebida por `Depends` pelas **duas** rotas. Enquanto os dezessete
+nomes, defaults e limites estivessem escritos duas vezes, o critério de pronto nº 6 seria promessa. O teste
+que o cobra compara a página HTML com a JSON **por offset**, e não por um `data-` escondido no HTML: o
+atributo que só existe para o teste ler pode estar certo com a tela errada.
+
+Contra o corpus real, `"sobrepreço em contrato de obra pública"`:
+
+| | |
+|---|---:|
+| trechos recuperados | 377, em 186 acórdãos |
+| página de 20, em HTML | **55 KB** |
+| tempo da requisição | **5,5 s** |
+
+Os 55 KB confirmam §2.1 com o markup incluído — 31 KB de texto viram 55 KB de página. Os 5,5 s são §2.6
+outra vez, agora com FastAPI, Jinja2 e socket dentro da conta: eles não mudam a ordem de grandeza, o que
+já era esperado desde a etapa 10 da Fase 2 (13 ms de framework).
+
+**295 testes** (14 novos).
+
+### Etapa 2 — O destaque ✅ *19/08/2026*
+
+`ts_headline` com a `tsquery` da própria perna lexical, sobre o chunk, com `HighlightAll`. A API ganha
+`destaque=1`; a interface liga sempre.
+
+**`HighlightAll` não é detalhe de configuração — é o que torna o destaque compatível com JUR07.** O padrão
+do `ts_headline` devolve **fragmentos** com elisão, e aí o texto na tela deixaria de ser
+`secao.texto[char_inicio:char_fim]`: a âncora apontaria para um recorte que a página não mostra inteira.
+Medido em 300 chunks: com `HighlightAll`, tirar as marcas devolve o literal em **300 de 300**.
+
+Na busca `"sobrepreço em contrato de obra pública"` sobre o corpus real, **144 marcas em 20 trechos**, e a
+distribuição delas é a razão de P-3 existir:
+
+| marcado | ocorrências |
+|---|---:|
+| `sobrepreço` | 122 |
+| `Sobrepreço` | 13 |
+| `sobrepreços` | 8 |
+| `Sobrepreços` | 1 |
+
+**Vinte e duas dessas 144 marcas um destaque por substring não teria pego** — plural e maiúscula. O
+destaque por substring não estaria só incompleto: ele estaria mentindo sobre o motivo do resultado, porque
+o que casou foi o radical `sobreprec`, e é ele que a fusão ordenou.
+
+Nesta consulta a cobertura foi de 20 em 20; a mediana de §2.5, sobre 40 consultas, é 75%. As duas coisas
+convivem — a consulta acima tem um termo raro e específico, e é o caso fácil.
+
+Uma decisão de implementação que vale registro: **nenhum HTML é montado em Python.**
+`apresentacao.partes_do_destaque` devolve `(texto, casou)` e o template escapa cada pedaço pelo caminho
+normal do Jinja2. Não há um `|safe` nesta interface. O sentinela do Postgres são STX e ETX — conferido:
+zero ocorrências nos 1.224.449 chunks —, e não `<mark>`, porque um marcador feito de `<` e `>` seria
+escapado junto com o texto e apareceria na tela.
+
+**A invariante 19 entrou em duas metades** — ver a nota em §14. **300 testes** (5 novos).

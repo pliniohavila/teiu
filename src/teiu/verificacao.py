@@ -292,6 +292,11 @@ CHECAGENS = [
         funcao=lambda conn, versao: _trecho_servido_e_fatia(conn, versao),
     ),
     Checagem(
+        "destaque não altera o texto",
+        "tirar as marcas do ts_headline tem que devolver o trecho literal",
+        funcao=lambda conn, versao: _destaque_preserva_o_texto(conn, versao),
+    ),
+    Checagem(
         "acórdão sem seção",
         "acórdão carregado sem nenhuma seção é registro sem texto — não é erro, é aviso",
         """
@@ -372,6 +377,65 @@ def _trecho_servido_e_fatia(conn, versao: str) -> int:
             if item.trecho != fatia
         )
     return divergentes
+
+
+# ------------------------------ a invariante 19 da Fase 3 (§14), na etapa 2
+
+# Quantos chunks a amostra confere. Dois mil sobre 1,2 milhão não é varredura, e
+# a checagem não finge que é: o que pode quebrar aqui não é um chunk específico
+# e sim a **opção** passada ao `ts_headline` — trocar `HighlightAll` por
+# `MaxFragments` faria o destaque devolver fragmentos com elisão, e aí *todo*
+# trecho da tela deixaria de ser a fatia que a âncora de JUR07 declara. Um
+# defeito assim aparece nos dois mil primeiros; varrer 1,2 milhão custaria
+# minutos para confirmar o que a amostra já disse.
+AMOSTRA_DO_DESTAQUE = 2000
+
+# Os lexemas mais frequentes da versão ativa, montados em `tsquery` pelo próprio
+# banco. Vêm de `lexema_df` e não de uma lista escrita à mão porque uma lista
+# escrita à mão envelhece com o corpus: bastaria o recorte mudar para a checagem
+# passar a casar zero chunks e reportar "tudo certo" sem ter conferido nada.
+SELECT_DESTAQUE_PRESERVA = """
+WITH consulta AS (
+  SELECT string_agg(quote_literal(lexema), ' | ')::tsquery AS q
+    FROM (SELECT lexema FROM lexema_df
+           WHERE versao_pipeline = %(versao)s
+           ORDER BY ndoc DESC LIMIT 8) mais_comuns
+), amostra AS (
+  SELECT c.texto,
+         ts_headline('pt_unaccent', c.texto, consulta.q, %(opcoes)s) AS marcado
+    FROM acordao_chunks c, consulta
+   WHERE c.versao_pipeline = %(versao)s AND c.tsv @@ consulta.q
+   LIMIT %(amostra)s
+)
+SELECT count(*) FILTER (
+         WHERE replace(replace(marcado, %(ini)s, ''), %(fim)s, '') <> texto)
+     + CASE WHEN count(*) = 0 THEN 1 ELSE 0 END
+  FROM amostra
+"""
+
+
+def _destaque_preserva_o_texto(conn, versao: str) -> int:
+    """Quantos trechos o destaque alteraria — e a resposta tem de ser zero.
+
+    O destaque é a única coisa nesta plataforma que **reescreve** o texto do
+    acórdão antes de mostrá-lo. A invariante da Fase 1 diz que o trecho exibido
+    é `secao.texto[char_inicio:char_fim]`, e ela vinha sendo conferida na tabela
+    (etapa 1) e no caminho servido (etapa 10); nenhuma das duas cobre o último
+    lugar onde ela ainda podia quebrar sem ninguém ver.
+
+    Amostra vazia conta como uma divergência, pela mesma razão da checagem
+    anterior: um zero de "nada foi conferido" é indistinguível de um zero de
+    "tudo passou".
+    """
+    from . import busca as mod_busca
+
+    with conn.cursor() as cur:
+        cur.execute(SELECT_DESTAQUE_PRESERVA, {
+            "versao": versao, "amostra": AMOSTRA_DO_DESTAQUE,
+            "opcoes": mod_busca.OPCOES_DESTAQUE,
+            "ini": mod_busca.MARCA_INICIO, "fim": mod_busca.MARCA_FIM,
+        })
+        return cur.fetchone()[0]
 
 
 # Informativas, não falhas: acórdão sem nenhum campo de texto existe no corpus, e
