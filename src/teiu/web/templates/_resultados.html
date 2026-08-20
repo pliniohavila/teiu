@@ -1,0 +1,92 @@
+{#
+  A lista de resultados. Fragmento próprio porque é o que o HTMX troca durante a
+  espera de §2.6 — e porque a página inteira e a troca parcial têm de renderizar
+  exatamente o mesmo HTML, o que só é verdade se houver um arquivo só.
+#}
+{% if resposta.aviso %}
+  <p class="aviso">{{ resposta.aviso }}</p>
+{% endif %}
+
+<p class="contagem">
+  {% if resposta.recuperados %}
+    <strong>{{ resposta.recuperados }}</strong> trecho{{ '' if resposta.recuperados == 1 else 's' }}
+    em <strong>{{ resposta.acordaos }}</strong> acórdão{{ '' if resposta.acordaos == 1 else 's' }}
+    {%- if resposta.no_teto %}, e o limite de {{ resposta.teto }} por perna foi atingido —
+      há candidato que a busca não chegou a ver{% endif %}.
+    Página {{ resposta.pagina }} de {{ resposta.paginas }}.
+  {% else %}
+    Nenhum trecho.
+    {% if not p.filtros.vazio %}
+      O recorte pedido foi <em>{{ p.filtros.descricao }}</em> — o filtro entra dentro de cada perna,
+      então um recorte estreito pode não ter o que buscar.
+    {% endif %}
+  {% endif %}
+</p>
+
+<ol class="resultados" start="{{ (resposta.pagina - 1) * resposta.tamanho + 1 }}">
+{% for item in resposta.itens %}
+  {% set ref = item.acordao %}
+  {% set proc = ap.procedencia(item) %}
+  <li class="resultado">
+    <div class="cabeca">
+      <span class="titulo">{{ ap.rotulo(ref) }}</span>
+      {% if ref.colegiado %}<span class="etiqueta">{{ ref.colegiado }}</span>{% endif %}
+      <span class="etiqueta secao">{{ ap.nome_da_secao(item.secao) }}</span>
+      {% if ordinais[item.chunk_id] > 1 %}
+        <span class="etiqueta repetido">{{ ordinais[item.chunk_id] }}º trecho deste acórdão</span>
+      {% endif %}
+    </div>
+
+    <div class="meta">
+      {% if ref.relator %}<span>Rel. {{ ref.relator }}</span>{% endif %}
+      {% if ref.data_sessao %}<span>sessão de {{ ap.data_br(ref.data_sessao) }}</span>{% endif %}
+      {% if ref.processo %}<span>Processo {{ ref.processo }}</span>{% endif %}
+      {% if ref.tipo_processo %}<span>{{ ref.tipo_processo }}</span>{% endif %}
+    </div>
+
+    {% for falta in ap.ausencias(ref) %}
+      <p class="ausencia">{{ falta }}</p>
+    {% endfor %}
+
+    <blockquote class="trecho">{{ item.trecho }}</blockquote>
+
+    <div class="pe">
+      <span class="porque" title="RRF {{ '%.4f'|format(item.rrf) }}">
+        {{ proc.resumo }}
+        {%- if proc.lexico %} · termos {{ proc.lexico.posicao }}º{% endif %}
+        {%- if proc.vetorial %} · semelhança {{ proc.vetorial.posicao }}º{% endif %}
+      </span>
+      <span class="offsets">chars {{ item.char_inicio }}–{{ item.char_fim }} da seção</span>
+      {% set url = ap.link_permanente(ref) %}
+      {% if url %}
+        <a href="{{ url }}" rel="noopener noreferrer" target="_blank">processo no TCU</a>
+      {% else %}
+        <span class="sem-link">sem link permanente</span>
+      {% endif %}
+    </div>
+  </li>
+{% endfor %}
+</ol>
+
+{% set numeros = ap.paginacao(resposta.pagina, resposta.paginas) %}
+{% if numeros %}
+<nav class="paginacao">
+  {% for n in numeros %}
+    {% if n is none %}
+      <span class="salto">…</span>
+    {% elif n == resposta.pagina %}
+      <strong class="atual">{{ n }}</strong>
+    {% else %}
+      <a href="/?{{ ap.query(p, pagina=n) }}">{{ n }}</a>
+    {% endif %}
+  {% endfor %}
+</nav>
+{% endif %}
+
+<p class="tempo">
+  {{ '%.2f'|format(resposta.segundos) }} s
+  {%- for perna in ap.resumo_das_pernas(resposta.pernas) %} ·
+    {{ perna.nome }} {{ '%.2f'|format(perna.segundos) }} s
+    ({{ perna.trechos }} trechos)
+  {%- endfor %}
+</p>

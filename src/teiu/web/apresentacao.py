@@ -1,0 +1,230 @@
+"""O que a tela mostra, em funções puras — Fase 3, P-11.
+
+Nada aqui toca no banco, no FastAPI ou no Jinja2. São as decisões de
+apresentação que a fase tomou, escritas como funções sobre os dataclasses de
+[`busca`](../busca.py), e é por isso que §14 concentra os testes da interface
+neste módulo: dá para provar que um acórdão sem `url_processo` não gera link sem
+subir servidor nenhum.
+
+Três dessas decisões vieram de medição e estão anotadas onde ficam:
+
+* **a repetição, e não o agrupamento** (P-5, §2.4) — `ordinais`;
+* **a ausência dita, e não escondida** (P-7, §2.3) — `ausencias`;
+* **procedência e destaque são coisas separadas** (§2.5) — `procedencia`.
+"""
+
+from __future__ import annotations
+
+from datetime import date
+from typing import Iterable, Sequence
+from urllib.parse import urlencode
+
+from ..busca import Item, Referencia
+
+# Como cada seção nativa do TCU se chama para quem não trabalha no tribunal. A
+# tabela é de apresentação e fica aqui, não em `config.SECOES`: aquela lista é a
+# ordem lógica do documento e é usada pela ingestão, que não deve mudar porque
+# alguém achou um rótulo melhor.
+NOMES_DE_SECAO = {
+    "SUMARIO": "Sumário",
+    "RELATORIO": "Relatório",
+    "VOTO": "Voto",
+    "DECLARACAOVOTO": "Declaração de voto",
+    "VOTOCOMPLEMENTAR": "Voto complementar",
+    "VOTOMINISTROREVISOR": "Voto do ministro revisor",
+    "ACORDAO": "Acórdão",
+    "DECISAO": "Decisão",
+    "QUORUM": "Quórum",
+}
+
+
+def nome_da_secao(secao: str | None) -> str:
+    return NOMES_DE_SECAO.get((secao or "").upper(), secao or "—")
+
+
+def data_br(valor: date | None) -> str:
+    """`None` vira vazio e não `01/01/1970`.
+
+    Trinta e um acórdãos do corpus não têm `data_sessao` (§2.3). Um default
+    silencioso ali seria uma data inventada dentro de uma âncora de JUR07, que é
+    o único tipo de erro que este projeto não pode cometer.
+    """
+    return valor.strftime("%d/%m/%Y") if valor else ""
+
+
+def rotulo(ref: Referencia) -> str:
+    """"Acórdão 2619/2024" — a forma como o tribunal se refere ao próprio ato.
+
+    O colegiado fica fora de propósito: ele aparece como campo ao lado, e
+    grudá-lo aqui produziria a string pronta que `Referencia` existe para não
+    produzir (ver o docstring dela).
+    """
+    if ref.num and ref.ano:
+        return f"Acórdão {ref.num}/{ref.ano}"
+    if ref.num:
+        return f"Acórdão {ref.num}"
+    return "Acórdão sem número"
+
+
+def link_permanente(ref: Referencia) -> str | None:
+    """A âncora de JUR07, ou `None` — nunca um `href` que não abre (P-7)."""
+    url = (ref.url_processo or "").strip()
+    return url or None
+
+
+def ausencias(ref: Referencia) -> list[str]:
+    """O que falta nesta âncora, em português, para a tela dizer em vez de omitir.
+
+    São 185 acórdãos sem processo e 31 sem data em 102.303 (§2.3) — pouco o
+    bastante para nunca aparecer num teste feito à mão, e frequente o bastante
+    para aparecer em uso.
+    """
+    faltando = []
+    if not (ref.processo or "").strip():
+        faltando.append("sem número de processo no dado do TCU")
+    if ref.data_sessao is None:
+        faltando.append("sem data de sessão no dado do TCU")
+    if not (ref.relator or "").strip():
+        faltando.append("sem relator no dado do TCU")
+    return faltando
+
+
+def ordinais(itens: Sequence[Item]) -> dict[str, int]:
+    """Qual é a n-ésima aparição do acórdão de cada item **nesta página** (P-5).
+
+    O primeiro trecho de um acórdão recebe 1 e não é marcado na tela; do segundo
+    em diante a marca aparece. É o que substitui o agrupamento que P-6 da Fase 2
+    adiou: §2.4 mediu 16 acórdãos distintos em 20 itens de mediana, então a
+    estrutura de grupo seria caixa em volta de item solitário em quase toda
+    página — mas o máximo medido foi 7 trechos de um acórdão só, e esse caso
+    precisava de resposta.
+    """
+    vistos: dict[str, int] = {}
+    saida: dict[str, int] = {}
+    for item in itens:
+        chave = item.acordao.acordao_id
+        vistos[chave] = vistos.get(chave, 0) + 1
+        saida[item.chunk_id] = vistos[chave]
+    return saida
+
+
+def procedencia(item: Item) -> dict:
+    """Por que este resultado apareceu, e em que posição de cada perna.
+
+    Separado do destaque de propósito (§2.5): um trecho pode ter vindo só da
+    perna vetorial e ainda assim conter o termo, e pode ter vindo da lexical e
+    não mostrar marca porque o fragmento escolhido foi outro. Colapsar as duas
+    coisas numa frase só é a mentira mais fácil desta fase.
+    """
+    if item.lexico and item.vetorial:
+        resumo = "as duas pernas"
+    elif item.lexico:
+        resumo = "só a busca por termos"
+    elif item.vetorial:
+        resumo = "só a busca por semelhança"
+    else:
+        resumo = "—"
+    return {
+        "resumo": resumo,
+        "rrf": item.rrf,
+        "lexico": item.lexico,
+        "vetorial": item.vetorial,
+    }
+
+
+# ------------------------------------------------------------ os endereços
+
+# Os parâmetros que a interface reescreve num link, com o valor que o
+# `parametros_de_busca` usaria se eles não viessem. O que está no default **não
+# entra na URL**: uma barra de endereço com dezesseis parâmetros iguais aos
+# padrões é ilegível, e a URL da busca é para ser colada num e-mail.
+def query(p, **mudancas) -> str:
+    """A query string desta busca, com alguns campos trocados.
+
+    Tem de fechar o ciclo com `parametros_de_busca`: o que sai daqui, relido por
+    ela, precisa dar os mesmos `Parametros`. Sem isso a "próxima página" seria
+    outra busca — e §14 tem teste de ida e volta exatamente por isso.
+    """
+    from .parametros import Parametros
+
+    if mudancas:
+        p = p.com(**mudancas)
+    padrao = Parametros()
+    partes: list[tuple[str, str]] = []
+
+    if p.consulta.strip():
+        partes.append(("q", p.consulta))
+    f = p.filtros
+    if f.de:
+        partes.append(("de", f.de.isoformat()))
+    if f.ate:
+        partes.append(("ate", f.ate.isoformat()))
+    for valor in f.colegiado:
+        partes.append(("colegiado", valor))
+    if f.relator:
+        partes.append(("relator", f.relator))
+    if f.processo:
+        partes.append(("processo", f.processo))
+    for valor in f.tipo_processo:
+        partes.append(("tipo_processo", valor))
+    if f.tribunal:
+        partes.append(("tribunal", f.tribunal))
+    for valor in f.secao:
+        partes.append(("secao", valor))
+    if p.pagina != padrao.pagina:
+        partes.append(("pagina", str(p.pagina)))
+    if p.tamanho != padrao.tamanho:
+        partes.append(("tamanho", str(p.tamanho)))
+    if p.recuperados != padrao.recuperados:
+        partes.append(("recuperados", str(p.recuperados)))
+    if p.apos:
+        partes.append(("apos", p.apos))
+    if p.ef_search != padrao.ef_search:
+        partes.append(("ef_search", str(p.ef_search)))
+    if p.pesos[0] != padrao.pesos[0]:
+        partes.append(("peso_lexical", str(p.pesos[0])))
+    if p.pesos[1] != padrao.pesos[1]:
+        partes.append(("peso_vetorial", str(p.pesos[1])))
+    if p.k_rrf != padrao.k_rrf:
+        partes.append(("k_rrf", str(p.k_rrf)))
+    return urlencode(partes)
+
+
+def paginacao(pagina: int, paginas: int, janela: int = 2) -> list[int | None]:
+    """Os números de página a mostrar, com `None` onde há salto.
+
+    A busca híbrida pagina dentro do conjunto recuperado (P-10 da Fase 2), então
+    `paginas` é pequeno — 10 com os padrões da fase. A janela existe para o caso
+    de alguém pedir `tamanho=1`, que dá 200 páginas.
+    """
+    if paginas <= 1:
+        return []
+    marcados = {1, paginas} | {
+        n for n in range(pagina - janela, pagina + janela + 1)
+        if 1 <= n <= paginas
+    }
+    saida: list[int | None] = []
+    anterior = 0
+    for n in sorted(marcados):
+        if anterior and n > anterior + 1:
+            saida.append(None)
+        saida.append(n)
+        anterior = n
+    return saida
+
+
+def resumo_das_pernas(pernas: Iterable) -> list[dict]:
+    """O rodapé de P-10: quanto cada perna custou nesta busca.
+
+    Aparece em toda busca de propósito. §2.6 mediu p50 de 3,46 s e p95 de 7,70 s,
+    e a etapa 10 da Fase 2 mediu que 78% disso é a perna lexical; deixar o número
+    à vista mantém a pressão no lugar certo em vez de transformar a lentidão em
+    sensação.
+    """
+    return [
+        {"nome": {"lexical": "por termos", "vetorial": "por semelhança"}.get(
+            p.nome, p.nome),
+         "trechos": p.trechos, "segundos": p.segundos,
+         "segundos_embedding": p.segundos_embedding}
+        for p in pernas
+    ]

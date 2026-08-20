@@ -19,7 +19,7 @@
   python -m teiu indexar                # o índice HNSW sobre os vetores
   python -m teiu buscar "texto" --colegiado Plenário --de 2026-01-01
   python -m teiu explicar               # o plano do Postgres com filtro (etapa 9)
-  python -m teiu servir                 # a API de §10 (etapa 10)
+  python -m teiu servir                 # a interface e a API, no mesmo processo
   python -m teiu servir --aferir        # a latência do caminho servido
 """
 
@@ -883,9 +883,14 @@ def cmd_servir(args) -> int:
     print(f"   chunking {estado['versao_chunking']} · "
           f"{estado['chunks']:,} chunks · {estado['vetores']:,} vetores "
           f"({estado['cobertura']:.1%} do recorte de P-3)")
-    print(f"\nhttp://{args.host}:{args.porta}/saude   "
-          f"http://{args.host}:{args.porta}/docs\n")
-    api.servir(porta=args.porta, host=args.host, sem_vetorial=args.sem_vetorial)
+    base = f"http://{args.host}:{args.porta}"
+    if args.so_api:
+        print(f"\n{base}/saude   {base}/docs\n")
+    else:
+        print(f"\n   a interface   {base}/")
+        print(f"   a mesma em JSON  {base}/docs   {base}/saude\n")
+    api.servir(porta=args.porta, host=args.host,
+               sem_vetorial=args.sem_vetorial, so_api=args.so_api)
     return 0
 
 
@@ -2032,6 +2037,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--sem-vetorial", action="store_true",
                    help="não carrega o modelo: a API responde só com a perna "
                         "lexical e declara isso em /saude")
+    p.add_argument("--so-api", action="store_true",
+                   help="sem a interface da Fase 3: só as rotas de JSON")
     p.add_argument("--aferir", action="store_true",
                    help="não sobe nada: mede a latência do caminho servido e "
                         "escreve o relatório da etapa 10")

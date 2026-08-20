@@ -1331,3 +1331,57 @@ latência decomposta em seis componentes. A Fase 3 monta a interface sobre estes
 de JUR07 em campos. E ela herda um número desconfortável e honesto: **a busca responde em 2,8 s, não em
 300 ms**, e o que está no caminho crítico é a perna lexical de P-5, não nada do que a fase acrescentou depois
 dela.
+
+---
+
+## D-038 — 2026-08-19 20:57 — O banco se muda de máquina por dump, não por cópia do volume · vigente
+
+**Contexto.** A pergunta era prática: dá para usar este banco em outro computador sem repetir a preparação
+dos embeddings? Dá — os vetores são linhas de tabela, não estado de máquina —, e existem dois caminhos.
+Ambos foram medidos aqui antes de escolher:
+
+| | dump `-Fc` | cópia do volume `teiu_pgdata` |
+|---|---:|---:|
+| Tamanho a transferir | **2,89 GB** | 11,5 GB crus (tar.gz não medido) |
+| Gerar | 7 min 15 s, **com o banco no ar** | exige `docker compose stop` |
+| Restaurar | reconstrói os índices (~3 min o HNSW) | nada a reconstruir |
+| Exige mesma versão maior, arquitetura e imagem | não | **sim, nas três** |
+
+O banco tem 9.570 MB, dos quais ~2,1 GB são índice — 1.408 MB só do HNSW de `chunk_embeddings_384`. O dump
+não os carrega: carrega o `CREATE INDEX`. É daí que sai o fator de quase 4× contra o volume.
+
+**Decisão.** O caminho oficial é o **dump**, em dois scripts de shell: `scripts/exportar-banco.sh` e
+`scripts/importar-banco.sh`. A cópia do volume fica documentada no README como alternativa, sem script.
+
+Quatro escolhas dentro do import, todas por modo de falha conhecido:
+
+- **Restauração serial**, sem `pg_restore -j N`. Paralelo construiria vários índices ao mesmo tempo, cada um
+  querendo o `maintenance_work_mem` inteiro em memória compartilhada, contra os 3 GB de `/dev/shm` que o
+  `docker-compose.yml` reserva — o mesmo modo de falha que o comentário de lá já descreve, com o Postgres
+  reclamando de disco quando o que faltou foi RAM. Serial também dispensa copiar 2,9 GB para dentro do
+  contêiner: o arquivo entra por stdin.
+- **`PGOPTIONS` com `maintenance_work_mem` de 2 GB**, os mesmos que `./teiu indexar` pede. Sem isso o
+  `CREATE INDEX` do HNSW herda os 64 MB padrão do servidor e constrói em disco.
+- **`sha256` ao lado do arquivo**, escrito na exportação e conferido na importação. 2,9 GB de transferência é
+  exatamente onde a corrupção silenciosa mora.
+- **Destino com tabelas recusa a importação**, e só cede a `--limpar` explícito, dizendo antes quantas
+  tabelas vai apagar. Restaurar por cima de um banco com dado mistura dois bancos sem sintoma.
+
+**Por quê.** O dump vence nas três dimensões que importam para o caso de uso — transferir um terço, não
+parar o serviço, e não exigir paridade de versão maior, arquitetura nem imagem entre as duas máquinas. O
+preço é ~3 min de reconstrução de índice do outro lado, que é barato contra 8,6 GB a mais de transferência.
+
+Serem scripts de shell, e não subcomandos de `./teiu`, é deliberado: a importação roda numa máquina onde o
+`.venv` pode ainda não existir — e o wrapper `./teiu` recusa a rodar sem ele ([D-017](DECISOES.md)) —, e o
+que estes dois fazem é operação de contêiner, não de corpus.
+
+**O que foi descartado.** *Copiar o volume como caminho padrão*: mais rápido no restore, mas cobra parada do
+banco, três paridades e 4× de transferência. *`pg_dump` em SQL puro*: maior e sem `pg_restore -l` para
+conferir o archive. *Escolher o dump mais recente quando há vários na pasta*: restaurar o arquivo errado é
+caro de descobrir, então vários candidatos viram pergunta e não heurística.
+
+**Consequência.** Mudar o corpus de máquina custa um arquivo de 2,89 GB e dois comandos, sem GPU e sem
+reembeddar. O que continua tendo de bater do outro lado é o **modelo**: os vetores são de
+`intfloat/multilingual-e5-small` com prefixo contextual, e embeddar a consulta com outro modelo produz vetor
+de outro espaço — sem erro, só com resultado ruim. As migrações 006/007 travam isso no banco, e
+`./teiu verificar` reprova a mistura.

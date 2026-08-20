@@ -1,8 +1,10 @@
 """A API de §10 — JUR02, JUR03 e JUR04 sobre HTTP. Etapa 10.
 
-FastAPI, um processo, sem frontend: a Fase 3 monta a interface sobre estes
-mesmos endpoints, e é por isso que a resposta devolve **campos** e não texto
-pronto (ver `busca.Referencia`).
+FastAPI, um processo. A resposta devolve **campos** e não texto pronto (ver
+`busca.Referencia`) porque a interface da Fase 3 monta a apresentação por cima
+deles — e ela monta **ao lado** desta API, não em cima: os dois adaptadores leem
+a mesma query string por [`web.parametros`](web/parametros.py) e chamam a mesma
+`busca.hibrida`. `criar(interface=False)` sobe só as rotas de JSON.
 
 Quatro rotas, e cada uma existe por um motivo escrito no plano:
 
@@ -49,11 +51,12 @@ import time
 from dataclasses import asdict
 from datetime import date
 
-from fastapi import FastAPI, HTTPException, Query, Request
+from fastapi import Depends, FastAPI, HTTPException
 
 from . import busca as mod_busca
-from . import (busca_vetorial, chunking, config, db, embedding,
-               filtros as mod_filtros, fusao)
+from . import chunking, config, db, embedding, filtros as mod_filtros
+from .web.parametros import (ParametroInvalido, Parametros,
+                             parametros_de_busca)
 
 TITULO = "Teiú — jurisprudência do TCU"
 
@@ -232,12 +235,19 @@ class Estado:
 
 # ------------------------------------------------------------------ o app
 
-def criar(estado: Estado | None = None, carregar_modelo: bool = True) -> FastAPI:
+def criar(estado: Estado | None = None, carregar_modelo: bool = True,
+          interface: bool = True) -> FastAPI:
     """Monta o app. `estado` pronto é o que o teste de contrato injeta.
 
     `carregar_modelo=False` sobe sem tocar em torch — é o que o teste usa junto
     com um embeddador falso, e o que `TEIU_SEM_VETORIAL=1` faz em produção
     quando alguém quer a régua lexical de propósito.
+
+    `interface=False` é a API pura da Fase 2, sem uma rota de HTML — o que
+    `./teiu servir --so-api` sobe. Ela existe para dois usos legítimos: quem
+    consome só JSON e não quer a superfície a mais, e a medição, que precisa
+    poder cronometrar a API **sem** o render no meio para saber quanto o render
+    custa (§10 do plano da Fase 3).
     """
     estado = estado or Estado()
     if carregar_modelo and estado.embeddador is None:
@@ -280,79 +290,44 @@ def criar(estado: Estado | None = None, carregar_modelo: bool = True) -> FastAPI
         return dados
 
     @app.get("/busca")
-    def buscar(
-        request: Request,
-        q: str | None = Query(None, description="a consulta; sem ela, é a "
-                                                "listagem por data de §9"),
-        de: date | None = Query(None, description="data de sessão, inclusiva"),
-        ate: date | None = Query(None, description="data de sessão, inclusiva"),
-        colegiado: list[str] | None = Query(None),
-        relator: str | None = Query(None, description="casa por trecho do nome"),
-        processo: str | None = Query(None),
-        tipo_processo: list[str] | None = Query(None),
-        tribunal: str | None = Query(None),
-        secao: list[str] | None = Query(None, description="só na busca com "
-                                                          "consulta"),
-        pagina: int = Query(1, ge=1),
-        tamanho: int = Query(mod_busca.PAGINA, ge=1,
-                             le=mod_busca.PAGINA_MAXIMA),
-        recuperados: int = Query(mod_busca.RECUPERADOS, ge=1, le=1000),
-        apos: str | None = Query(None, description="sem consulta: o cursor de "
-                                                   "keyset 'AAAA-MM-DD,uuid'"),
-        ef_search: int = Query(busca_vetorial.EF_SEARCH, ge=1),
-        peso_lexical: float = Query(fusao.PESOS[0], ge=0),
-        peso_vetorial: float = Query(fusao.PESOS[1], ge=0),
-        k_rrf: int = Query(fusao.K_RRF, ge=1),
-    ) -> dict:
-        filtros = mod_filtros.Filtros(
-            de=de, ate=ate, colegiado=colegiado or (), relator=relator,
-            processo=processo, tipo_processo=tipo_processo or (),
-            tribunal=tribunal, secao=secao or (),
-        )
-        if not (q or "").strip():
-            if filtros.vazio:
-                raise HTTPException(
-                    400, "sem consulta e sem filtro não há o que buscar: dê `q`, "
-                         "ou um filtro de §9 para listar por data")
-            return _listar(filtros, tamanho, apos)
-        return resposta_json(em_conexao(lambda conn: mod_busca.hibrida(
-            conn, q, embeddador=estado.embeddador, filtros=filtros,
-            pagina=pagina, tamanho=tamanho, recuperados=recuperados,
-            versao=estado.versao, variante=estado.variante,
-            ef_search=ef_search, pesos=(peso_lexical, peso_vetorial),
-            k_rrf=k_rrf,
-        )))
+    def buscar(p: Parametros = Depends(parametros_de_busca)) -> dict:
+        """A busca de §10 — e a **mesma** leitura de query string que a interface.
 
-    def _listar(filtros: mod_filtros.Filtros, tamanho: int, apos: str | None):
-        cursor = None
-        if apos:
-            parte_data, _, parte_id = apos.partition(",")
-            if not parte_id.strip():
-                raise HTTPException(400, "o cursor de `apos` é 'AAAA-MM-DD,uuid'")
-            try:
-                cursor = (date.fromisoformat(parte_data)
-                          if parte_data.strip() else None, parte_id.strip())
-            except ValueError as exc:
-                raise HTTPException(400, f"cursor inválido: {exc}") from exc
+        A assinatura saiu daqui e virou `parametros_de_busca` na Fase 3 (P-2).
+        Não foi arrumação: enquanto os nomes, os defaults e os limites estivessem
+        escritos duas vezes, "a interface e a API devolvem a mesma coisa" seria
+        promessa e não invariante. Agora uma divergência entre as duas é erro de
+        importação, não descoberta em uso.
+        """
+        if p.vazio:
+            raise HTTPException(
+                400, "sem consulta e sem filtro não há o que buscar: dê `q`, "
+                     "ou um filtro de §9 para listar por data")
+        if not p.tem_consulta:
+            return _listar(p)
+        return resposta_json(em_conexao(lambda conn: mod_busca.hibrida(
+            conn, p.consulta, **p.argumentos(estado))))
+
+    def _listar(p: Parametros):
+        try:
+            cursor = p.cursor()
+        except ParametroInvalido as exc:
+            raise HTTPException(400, str(exc)) from exc
         inicio = time.monotonic()
         # `secao` some aqui e o campo continua no eco dos filtros: é atributo de
         # chunk, e este caminho devolve acórdão. Filtrar por "tem algum chunk de
         # VOTO" responderia outra pergunta — todos têm.
-        sem_secao = mod_filtros.Filtros(
-            de=filtros.de, ate=filtros.ate, colegiado=filtros.colegiado,
-            relator=filtros.relator, processo=filtros.processo,
-            tipo_processo=filtros.tipo_processo, tribunal=filtros.tribunal,
-        )
+        sem_secao = p.filtros_da_listagem
 
         def trabalho(conn):
             return (mod_filtros.contar_acordaos(conn, sem_secao),
-                    mod_filtros.listar(conn, sem_secao, limite=tamanho,
+                    mod_filtros.listar(conn, sem_secao, limite=p.tamanho,
                                        apos=cursor))
 
         quantos, pagina = em_conexao(trabalho)
-        dados = listagem_json(pagina, quantos, filtros, tamanho,
+        dados = listagem_json(pagina, quantos, p.filtros, p.tamanho,
                               time.monotonic() - inicio)
-        if filtros.secao:
+        if p.filtros.secao:
             dados["aviso"] = ("`secao` é atributo de chunk e não se aplica à "
                               "listagem sem consulta: ignorado")
         return dados
@@ -383,14 +358,21 @@ def criar(estado: Estado | None = None, carregar_modelo: bool = True) -> FastAPI
                 404, f"o acórdão {acordao_id} não tem seção {secao}")
         return dados
 
+    if interface:
+        # Depois das rotas de JSON, e não antes: `/` da interface e `/busca` da
+        # API não colidem, mas a ordem de registro é o que decide quem atende
+        # quando um dia colidirem, e a API é o contrato mais antigo.
+        from .web import paginas
+        paginas.montar(app, estado)
+
     return app
 
 
 def servir(porta: int = 8000, host: str = "127.0.0.1",
-           sem_vetorial: bool = False) -> None:
-    """Sobe a API — o que `./teiu servir` chama."""
+           sem_vetorial: bool = False, so_api: bool = False) -> None:
+    """Sobe a API e, por padrão, a interface — o que `./teiu servir` chama."""
     import uvicorn
 
     sem_vetorial = sem_vetorial or os.environ.get("TEIU_SEM_VETORIAL") == "1"
-    app = criar(carregar_modelo=not sem_vetorial)
+    app = criar(carregar_modelo=not sem_vetorial, interface=not so_api)
     uvicorn.run(app, host=host, port=porta, log_level="info")

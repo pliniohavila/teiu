@@ -1,0 +1,37 @@
+{#
+  O esqueleto de toda página da interface — Fase 3.
+
+  Sem CDN: a folha de estilo e o HTMX são servidos por `/estatico` a partir do
+  próprio repositório (P-9). Uma ferramenta de pesquisa que só funciona com
+  internet aberta seria uma dependência a mais para nada.
+#}<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<title>{% block titulo %}Teiú{% endblock %}</title>
+<link rel="stylesheet" href="/estatico/teiu.css">
+<link rel="icon" href="data:,">
+</head>
+<body>
+<header class="topo">
+  <a class="marca" href="/">Teiú</a>
+  <span class="marca-sub">jurisprudência do TCU, com a origem de cada frase</span>
+</header>
+
+<main>
+{% block conteudo %}{% endblock %}
+</main>
+
+<footer class="rodape">
+  <span>chunking <code>{{ estado.versao }}</code></span>
+  {% if estado.modelo_carregado %}
+    <span>modelo <code>{{ estado.modelo_carregado }}</code></span>
+  {% else %}
+    <span class="aviso-inline">sem a busca por semelhança — só a busca por termos responde</span>
+  {% endif %}
+  <span><a href="/docs">a mesma busca em JSON</a></span>
+</footer>
+</body>
+</html>

@@ -12,3 +12,10 @@
 -r requirements.txt
 fastapi>=0.115
 uvicorn>=0.30
+
+# A interface da Fase 3 (P-1). Jinja2 são ~1,3 MB e nenhuma etapa de build: o
+# custo de um bundler não é o bundler, é passar a ser mais uma coisa que precisa
+# estar certa para o produto subir. `./teiu servir --so-api` continua servindo só
+# JSON, mas não deixa de precisar do pacote — separá-lo num terceiro arquivo
+# custaria mais do que os 1,3 MB que economizaria.
+jinja2>=3.1

@@ -7,3 +7,6 @@ relatorios/
 *.pyc
 __pycache__/
 .pytest_cache/
+dumps/
+*.dump
+*.dump.sha256

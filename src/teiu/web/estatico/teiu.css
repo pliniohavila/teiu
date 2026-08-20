@@ -1,0 +1,175 @@
+/* A folha única da interface — Fase 3, P-1: sem pré-processador e sem build.
+   Serifa no texto do acórdão e sem serifa no resto: o que se lê por minutos e o
+   que se lê por segundos não pedem a mesma letra. */
+
+:root {
+  --fundo: #fbfaf7;
+  --papel: #ffffff;
+  --tinta: #1c1a17;
+  --tinta-fraca: #5d574e;
+  --linha: #e2ddd3;
+  --destaque: #8a5a00;
+  --marca: #fff2c4;
+  --erro: #8f2a1c;
+  --largura: 52rem;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --fundo: #171614;
+    --papel: #1f1e1b;
+    --tinta: #e9e5dd;
+    --tinta-fraca: #a29a8c;
+    --linha: #34322d;
+    --destaque: #e0a83c;
+    --marca: #4a3a10;
+    --erro: #e0705c;
+  }
+}
+
+* { box-sizing: border-box; }
+
+body {
+  margin: 0;
+  background: var(--fundo);
+  color: var(--tinta);
+  font: 16px/1.55 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+}
+
+main { max-width: var(--largura); margin: 0 auto; padding: 0 1.25rem 4rem; }
+
+a { color: var(--destaque); }
+
+code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: .85em; }
+
+/* ------------------------------------------------------------- o topo */
+
+.topo {
+  max-width: var(--largura);
+  margin: 0 auto;
+  padding: 1.5rem 1.25rem 1rem;
+  display: flex; align-items: baseline; gap: .75rem; flex-wrap: wrap;
+}
+.marca {
+  font-size: 1.5rem; font-weight: 700; letter-spacing: -.02em;
+  color: var(--tinta); text-decoration: none;
+}
+.marca-sub { color: var(--tinta-fraca); font-size: .875rem; }
+
+/* ------------------------------------------------------- a caixa de busca */
+
+.caixa { margin: .5rem 0 1.75rem; }
+.rotulo { display: block; font-size: .8125rem; color: var(--tinta-fraca); margin-bottom: .375rem; }
+.linha { display: flex; gap: .5rem; }
+
+input[type="search"], input[type="text"], input[type="date"], select {
+  font: inherit;
+  padding: .625rem .75rem;
+  border: 1px solid var(--linha);
+  border-radius: 6px;
+  background: var(--papel);
+  color: var(--tinta);
+}
+input[type="search"] { flex: 1; min-width: 0; }
+input:focus-visible, select:focus-visible, button:focus-visible {
+  outline: 2px solid var(--destaque); outline-offset: 1px;
+}
+
+button {
+  font: inherit; font-weight: 600;
+  padding: .625rem 1.25rem;
+  border: 1px solid var(--linha);
+  border-radius: 6px;
+  background: var(--tinta);
+  color: var(--fundo);
+  cursor: pointer;
+}
+
+/* ---------------------------------------------------------- os resultados */
+
+.contagem { color: var(--tinta-fraca); font-size: .875rem; margin: 0 0 1rem; }
+
+.aviso {
+  border-left: 3px solid var(--destaque);
+  background: var(--papel);
+  padding: .625rem .875rem;
+  font-size: .875rem;
+  margin: 0 0 1rem;
+}
+
+.resultados { list-style: none; margin: 0; padding: 0; }
+
+.resultado {
+  background: var(--papel);
+  border: 1px solid var(--linha);
+  border-radius: 8px;
+  padding: 1rem 1.125rem;
+  margin-bottom: 1rem;
+}
+
+.cabeca { display: flex; align-items: baseline; gap: .5rem; flex-wrap: wrap; }
+.titulo { font-weight: 700; font-size: 1.0625rem; }
+
+.etiqueta {
+  font-size: .75rem;
+  color: var(--tinta-fraca);
+  border: 1px solid var(--linha);
+  border-radius: 999px;
+  padding: .0625rem .5rem;
+}
+.etiqueta.repetido { border-style: dashed; }
+
+.meta {
+  color: var(--tinta-fraca); font-size: .8125rem;
+  margin-top: .25rem; display: flex; gap: .75rem; flex-wrap: wrap;
+}
+
+.ausencia {
+  color: var(--erro); font-size: .8125rem; margin: .375rem 0 0;
+}
+
+.trecho {
+  font-family: Charter, Georgia, "Times New Roman", serif;
+  font-size: 1.0625rem; line-height: 1.6;
+  margin: .75rem 0 .75rem;
+  padding-left: .875rem;
+  border-left: 2px solid var(--linha);
+  white-space: pre-wrap;
+}
+
+.pe {
+  display: flex; gap: .875rem; flex-wrap: wrap;
+  font-size: .75rem; color: var(--tinta-fraca);
+  border-top: 1px solid var(--linha); padding-top: .5rem;
+}
+.pe .sem-link { font-style: italic; }
+
+/* ---------------------------------------------------------- a paginação */
+
+.paginacao { display: flex; gap: .375rem; align-items: center; margin: 1.5rem 0; }
+.paginacao a, .paginacao .atual, .paginacao .salto {
+  min-width: 2.25rem; text-align: center;
+  padding: .375rem .5rem; border-radius: 6px;
+  border: 1px solid transparent; text-decoration: none;
+}
+.paginacao a { border-color: var(--linha); background: var(--papel); }
+.paginacao .atual { background: var(--tinta); color: var(--fundo); }
+.paginacao .salto { color: var(--tinta-fraca); }
+
+.tempo { color: var(--tinta-fraca); font-size: .75rem; margin-top: 1.5rem; }
+
+/* ------------------------------------------------------- a página inicial */
+
+.vazio-inicial { color: var(--tinta-fraca); max-width: 38rem; }
+.vazio-inicial .ressalva { font-size: .875rem; font-style: italic; }
+
+/* ------------------------------------------------------------- o rodapé */
+
+.rodape {
+  max-width: var(--largura); margin: 0 auto;
+  padding: 1rem 1.25rem 2.5rem;
+  border-top: 1px solid var(--linha);
+  display: flex; gap: 1rem; flex-wrap: wrap;
+  font-size: .75rem; color: var(--tinta-fraca);
+}
+.rodape .aviso-inline { color: var(--erro); }

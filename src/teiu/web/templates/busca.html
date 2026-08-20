@@ -1,0 +1,24 @@
+{% extends "base.html" %}
+{% block titulo %}{% if p.tem_consulta %}{{ p.consulta[:60] }} — Teiú{% else %}Teiú{% endif %}{% endblock %}
+
+{% block conteudo %}
+<form class="caixa" method="get" action="/">
+  <label class="rotulo" for="q">O que você quer achar na jurisprudência do TCU</label>
+  <div class="linha">
+    <input type="search" id="q" name="q" value="{{ p.consulta }}" autofocus
+           placeholder="uma tese, uma pergunta, um trecho — texto livre">
+    <button type="submit">Buscar</button>
+  </div>
+</form>
+
+{% if resposta is not none %}
+  {% include "_resultados.html" %}
+{% else %}
+  <section class="vazio-inicial">
+    <p>Escreva um enunciado, uma pergunta ou um trecho. A busca combina duas leituras do corpus —
+       por termos e por semelhança de sentido — e devolve o <strong>trecho literal</strong> de cada
+       acórdão, com relator, colegiado, data da sessão e o link do processo no TCU.</p>
+    <p class="ressalva">A busca costuma levar de 3 a 8 segundos.</p>
+  </section>
+{% endif %}
+{% endblock %}

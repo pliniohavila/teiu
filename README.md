@@ -131,10 +131,47 @@ Postgres de verdade, num `arquivo_origem` sintético, e pulam se o banco não es
 O wrapper `./teiu` usa o interpretador de `.venv` e põe `src/` no `PYTHONPATH`; não é preciso ativar o
 virtualenv. Ver [D-017](docs/DECISOES.md).
 
+## Levar o banco para outra máquina
+
+Os embeddings são linhas de tabela, não estado de máquina: dá para mudar o corpus inteiro de computador sem
+repetir a hora e vinte de placa. O caminho oficial é o dump ([D-038](docs/DECISOES.md)).
+
+```bash
+# na máquina que tem o banco — não precisa parar nada, leva ~7 min
+./scripts/exportar-banco.sh                    # dumps/teiu-AAAAMMDD-HHMM.dump + .sha256
+
+# na outra, com o repositório no mesmo commit e o dump copiado para a pasta
+docker compose up -d
+./scripts/importar-banco.sh                    # acha o .dump em dumps/ ou na raiz
+./teiu verificar
+```
+
+São **2,89 GB** de dump contra 9.570 MB de banco, porque o dump carrega o dado e não os ~2,1 GB de índice —
+o `CREATE INDEX` do HNSW é reconstruído na importação, e é ele a parte longa dela (~3 min). O import confere
+o `sha256`, exige pgvector 0.8+, e **recusa** banco de destino com tabelas, a não ser que se peça `--limpar`.
+
+Três coisas precisam bater do outro lado, e nenhuma delas é a GPU:
+
+* **a extensão** — pgvector 0.8+, que é o que a imagem `pgvector/pgvector:pg16` do `docker-compose.yml`
+  entrega. `halfvec` exige 0.7+ e o `iterative_scan` de [D-036](docs/DECISOES.md) exige 0.8;
+* **o modelo** — os vetores guardados são de `intfloat/multilingual-e5-small`, 384 dimensões, com prefixo
+  contextual. Consultar com outro modelo não dá erro: dá resultado ruim. As migrações 006/007 travam a
+  mistura no banco e `./teiu verificar` a reprova;
+* **o commit** — `db.migrar` compara o sha256 de cada arquivo de `migrations/` com o gravado em
+  `schema_migracoes`, que viaja no dump. Repositório editado do outro lado, migração recusada.
+
+Em consulta, a placa não faz falta: o que roda é o embedding da pergunta, 23 ms, e `TEIU_DISPOSITIVO=auto`
+cai para a CPU sozinho ([D-032](docs/DECISOES.md)).
+
+**A alternativa é copiar o volume `teiu_pgdata`** (11,5 GB), com `docker compose stop postgres` antes e um
+contêiner descartável montando o volume num tar. Não reconstrói índice nenhum, e em troca exige a mesma
+versão maior do Postgres, a mesma arquitetura e a mesma imagem nas duas pontas. Não há script para ela.
+
 ## Estrutura
 
 ```
 migrations/       SQL versionado, aplicado em ordem por `./teiu migrar`
+scripts/          exportar-banco.sh e importar-banco.sh — o banco de uma máquina para outra (D-038)
 tests/            pytest; puro por padrão, banco só no teste de diff
 src/teiu/
   config.py       configuração por variáveis de ambiente
