@@ -107,6 +107,7 @@ class Medida:
     itens: int = 0
     recuperados: int = 0
     acordaos: int = 0
+    bytes_: int = 0               # o tamanho da resposta, quando medida por HTTP
 
     @property
     def montagem(self) -> float:
@@ -177,6 +178,13 @@ class Rodada:
     def acordaos(self) -> float:
         return (statistics.median(m.acordaos for m in self.medidas)
                 if self.medidas else 0)
+
+    @property
+    def kb(self) -> float:
+        """O tamanho mediano da resposta, em KB. Zero em processo, que não
+        serializa nada."""
+        return (statistics.median(m.bytes_ for m in self.medidas) / 1024
+                if self.medidas else 0.0)
 
 
 # -------------------------------------------------------- medir em processo
@@ -287,7 +295,7 @@ def medir_por_http(
                 continue
             pernas = {p["nome"]: p for p in dados.get("pernas", [])}
             rodada.medidas.append(Medida(
-                total=total,
+                total=total, bytes_=len(resposta.content),
                 lexical=pernas.get("lexical", {}).get("segundos", 0.0),
                 vetorial=pernas.get("vetorial", {}).get("segundos", 0.0),
                 embedding=sum(p.get("segundos_embedding", 0.0)
@@ -301,6 +309,124 @@ def medir_por_http(
         if fechar:
             cliente.close()
     return rodada
+
+
+# ------------------------------------- a página, e não o JSON — Fase 3
+
+def medir_par_por_http(
+    url: str,
+    consultas: Sequence[str],
+    cenario: Cenario,
+    *,
+    aquecimento: int = AQUECIMENTO,
+    tamanho: int = mod_busca.PAGINA,
+    recuperados: int = mod_busca.RECUPERADOS,
+    cliente=None,
+) -> tuple[Rodada, Rodada]:
+    """JSON e HTML na mesma consulta, **alternando quem vai primeiro**.
+
+    A primeira versão desta medição rodava as duas em sequência — a rodada de
+    JSON inteira, depois a de HTML — e o resultado foi limpo, consistente e
+    errado: o HTML apareceu **mais rápido** que o JSON em quatro dos cinco
+    cenários, até 2×. Não é a interface sendo mais barata que a serialização; é
+    a segunda rodada encontrando no `shared_buffers` exatamente as páginas que a
+    primeira acabou de trazer, sobre exatamente as mesmas 33 consultas.
+
+    É o mesmo piso de ruído que a etapa 9 da Fase 2 mediu e o mesmo remédio: o
+    trabalho é idêntico, o que muda é quanto dele já estava em cache. Alternando
+    a ordem por consulta, os dois modos veem a mesma mistura de frio e quente, e
+    a diferença entre as duas colunas volta a ser o que a pergunta pede — o custo
+    do `ts_headline` mais o do render, e nada mais.
+    """
+    json_ = Rodada(cenario=cenario, onde=f"{url} (JSON)")
+    html = Rodada(cenario=cenario, onde=f"{url} (HTML)")
+    fechar = cliente is None
+    if cliente is None:
+        import httpx
+        cliente = httpx.Client(base_url=url, timeout=180.0)
+    try:
+        for indice, consulta in enumerate(consultas):
+            uma = [(_uma_json, json_), (_uma_html, html)]
+            if indice % 2:
+                uma.reverse()
+            for medir, rodada in uma:
+                medir(cliente, consulta, cenario, rodada,
+                      frio=indice < aquecimento, tamanho=tamanho,
+                      recuperados=recuperados)
+    finally:
+        if fechar:
+            cliente.close()
+    return json_, html
+
+
+def _params(cenario: Cenario, tamanho: int, recuperados: int) -> dict:
+    f = cenario.filtros
+    params: dict = {"tamanho": tamanho, "recuperados": recuperados,
+                    "pagina": cenario.pagina}
+    if f.de:
+        params["de"] = f.de.isoformat()
+    if f.ate:
+        params["ate"] = f.ate.isoformat()
+    if f.colegiado:
+        params["colegiado"] = list(f.colegiado)
+    if f.relator:
+        params["relator"] = f.relator
+    if f.processo:
+        params["processo"] = f.processo
+    if f.tipo_processo:
+        params["tipo_processo"] = list(f.tipo_processo)
+    if f.tribunal:
+        params["tribunal"] = f.tribunal
+    if f.secao:
+        params["secao"] = list(f.secao)
+    return params
+
+
+def _uma_json(cliente, consulta, cenario, rodada, *, frio, tamanho, recuperados):
+    params = _params(cenario, tamanho, recuperados)
+    marca = time.monotonic()
+    try:
+        resposta = cliente.get("/busca", params={**params, "q": consulta})
+        resposta.raise_for_status()
+        dados = resposta.json()
+    except Exception:                              # noqa: BLE001
+        rodada.erros += 1
+        return
+    total = time.monotonic() - marca
+    if frio:
+        rodada.frias.append(total)
+        return
+    pernas = {p["nome"]: p for p in dados.get("pernas", [])}
+    rodada.medidas.append(Medida(
+        total=total, bytes_=len(resposta.content),
+        lexical=pernas.get("lexical", {}).get("segundos", 0.0),
+        vetorial=pernas.get("vetorial", {}).get("segundos", 0.0),
+        embedding=sum(p.get("segundos_embedding", 0.0)
+                      for p in dados.get("pernas", [])),
+        servidor=dados.get("segundos", 0.0),
+        itens=len(dados.get("itens", [])),
+        recuperados=dados.get("recuperados", 0),
+        acordaos=dados.get("acordaos", 0),
+    ))
+
+
+def _uma_html(cliente, consulta, cenario, rodada, *, frio, tamanho, recuperados):
+    params = _params(cenario, tamanho, recuperados)
+    marca = time.monotonic()
+    try:
+        resposta = cliente.get("/", params={**params, "q": consulta})
+        resposta.raise_for_status()
+    except Exception:                              # noqa: BLE001
+        rodada.erros += 1
+        return
+    total = time.monotonic() - marca
+    if frio:
+        rodada.frias.append(total)
+        return
+    rodada.medidas.append(Medida(
+        total=total, bytes_=len(resposta.content),
+        itens=resposta.text.count('class="resultado"'),
+    ))
 
 
 # --------------------------------------------------------------- relatório
@@ -318,15 +444,15 @@ def relatorio(rodadas: Sequence[Rodada], cabecalho: Sequence[str] = ()) -> str:
     linhas += [
         "",
         "O relógio de fora — o que quem chama a API espera",
-        f"{'cenário':<26} {'consul':>6} {'p50':>9} {'p95':>9} {'pior':>9}"
-        f" {'fria md':>9} {'itens':>6} {'recup':>6} {'acórd':>6}",
+        f"{'cenário':<26} {'onde':<12} {'consul':>6} {'p50':>9} {'p95':>9}"
+        f" {'pior':>9} {'fria md':>9} {'itens':>6} {'KB':>7}",
     ]
     for r in rodadas:
         linhas.append(
-            f"  {r.cenario.nome:<24} {len(r.medidas):>6} "
+            f"  {r.cenario.nome:<24} {r.onde.split('/')[-1][:12]:<12} "
+            f"{len(r.medidas):>6} "
             f"{r.p50():>8.3f}s {r.p95():>8.3f}s {r.pior():>8.3f}s "
-            f"{r.mediana_fria:>8.3f}s {r.itens:>6.0f} {r.recuperados:>6.0f} "
-            f"{r.acordaos:>6.0f}"
+            f"{r.mediana_fria:>8.3f}s {r.itens:>6.0f} {r.kb:>7.1f}"
             + ("  !! ACIMA DO ORÇAMENTO DE P-5" if r.p95() > ORCAMENTO else "")
         )
     linhas += [

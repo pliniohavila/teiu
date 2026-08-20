@@ -5,6 +5,10 @@ específico, com número do processo, relator, data da sessão, trecho literal e
 
 V1: **TCU**, acórdãos de **2022 em diante**, via API e interface web.
 
+```bash
+./teiu servir        # a interface em http://127.0.0.1:8000/ e a API na mesma porta
+```
+
 ## Documentação
 
 | Documento | Conteúdo |
@@ -12,7 +16,8 @@ V1: **TCU**, acórdãos de **2022 em diante**, via API e interface web.
 | [docs/glossario.md](docs/glossario.md) | **Os termos do projeto em português comum** — leia primeiro se algum jargão travar |
 | [docs/STATUS.md](docs/STATUS.md) | Estado atual — comece por aqui |
 | [docs/plano-desenvolvimento.md](docs/plano-desenvolvimento.md) | Fases, modelo de dados, riscos |
-| [docs/plano-fase-2.md](docs/plano-fase-2.md) | Detalhe da fase corrente: busca híbrida, avaliação e API |
+| [docs/plano-fase-3.md](docs/plano-fase-3.md) | Detalhe da fase corrente: a interface web |
+| [docs/plano-fase-2.md](docs/plano-fase-2.md) | Fase 2, concluída: busca híbrida, avaliação e API |
 | [docs/plano-fase-1.md](docs/plano-fase-1.md) | Fase 1, concluída: chunking, diff incremental, atualização |
 | [docs/DECISOES.md](docs/DECISOES.md) | Decisões de projeto, com o porquê |
 | [docs/referencias-externas.md](docs/referencias-externas.md) | Fontes de dados e documentação externa |
@@ -40,9 +45,9 @@ um num arquivo:
   na compilação com CUDA e ~800 MB na de CPU. **Leia o comentário no topo do arquivo antes de instalar**: é
   ali que se escolhe entre as duas, e escolher errado instala limpo e não enxerga a placa
   ([D-032](docs/DECISOES.md));
-* **a API** — `pip install -r requirements-api.txt` traz FastAPI e uvicorn, ~20 MB. Ela sobe sem o grupo
-  acima: responde com a perna lexical sozinha e declara isso em `/saude` e em todo resultado
-  ([D-037](docs/DECISOES.md)).
+* **a API e a interface** — `pip install -r requirements-api.txt` traz FastAPI, uvicorn e Jinja2, ~21 MB.
+  Sobem sem o grupo acima: respondem com a perna lexical sozinha e declaram isso em `/saude` e em todo
+  resultado ([D-037](docs/DECISOES.md)). Sem etapa de build: nada de npm, nada de bundler.
 
 `construir` é retomável: baixa o que falta, pula arquivo já concluído e chunka só o que entrou.
 
@@ -72,8 +77,8 @@ Os demais comandos:
 | `./teiu avaliar --so-vetorial [--contra ARQ]` | o mesmo relatório para a perna vetorial, pareado com execuções já gravadas |
 | `./teiu avaliar --fundir [--ef-search 300,1000,exata]` | a fusão RRF das duas pernas: recupera tudo numa passada, grava o material da varredura e varre pesos e `k` sobre as listas recuperadas ([D-034](docs/DECISOES.md)) |
 | `./teiu avaliar --varrer ARQ [--ler 200]` | revarre um material gravado com outra grade de pesos, sem tocar no banco; `--ler` funde só os N primeiros trechos de cada perna, que é como se mede o que a API entrega |
-| `./teiu servir [--porta 8000] [--sem-vetorial]` | sobe a API de §10: `/busca`, `/acordaos/{id}`, `/acordaos/{id}/secoes/{secao}` e `/saude` ([D-037](docs/DECISOES.md)) — precisa do `requirements-api.txt` |
-| `./teiu servir --aferir [--url http://…]` | não sobe nada: mede a latência do caminho servido em cinco cenários, em processo ou por HTTP, e escreve o relatório |
+| `./teiu servir [--porta 8000] [--sem-vetorial] [--so-api]` | sobe **a interface e a API** no mesmo processo ([D-037](docs/DECISOES.md), [D-038](docs/DECISOES.md)) — precisa do `requirements-api.txt`. `--so-api` deixa a interface de fora |
+| `./teiu servir --aferir [--url http://…] [--html]` | não sobe nada: mede a latência do caminho servido em cinco cenários, em processo ou por HTTP, e escreve o relatório. `--html` mede a página lado a lado com o JSON |
 
 A atualização automática está **suspensa por decisão** ([D-026](docs/DECISOES.md)): o corpus está congelado
 na publicação do TCU de 14/08/2026 e `./teiu atualizar` roda sob demanda. Para retomar o ciclo diário, sem
@@ -85,14 +90,37 @@ daemon nem orquestrador:
 
 Os CSVs baixados ficam em `dados/` e os relatórios em `relatorios/`; ambos fora do versionamento.
 
-## A API
+## A interface
 
 ```bash
 .venv/bin/pip install -r requirements-api.txt
-./teiu servir                                   # http://127.0.0.1:8000
+./teiu servir                                   # http://127.0.0.1:8000/
 ```
 
-Quatro rotas, documentadas em `/docs` pelo OpenAPI que o FastAPI gera:
+Uma caixa de busca, os sete filtros de JUR03/JUR04 e a leitura do inteiro teor. O que ela faz que uma tela
+de busca comum não faz, e por que ([D-038](docs/DECISOES.md)):
+
+* **o destaque sai do mesmo analisador que casou** — `ts_headline` com a `tsquery` que a perna lexical
+  montou. Buscar "sobrepreço" marca `sobrepreços` e `Sobrepreço` porque foi o radical que casou, e é ele
+  que a fusão ordenou. Um destaque por substring estaria mentindo sobre o motivo do resultado;
+* **procedência e destaque são frases separadas.** Cada resultado diz de qual perna veio e em que posição,
+  e diz à parte se algum termo casa no trecho — porque as duas coisas não são a mesma, e a tela não pode
+  fingir que são;
+* **o inteiro teor abre em janela**, com o trecho localizado dentro dela e o tamanho da seção escrito
+  antes do clique. A maior seção do corpus tem 2.151.868 caracteres, e um em cada cinco trechos vive numa
+  acima de 100 KB;
+* **o que falta é dito.** Os 185 acórdãos sem número de processo aparecem com "sem link permanente", e não
+  com um link que abre uma página de erro do TCU;
+* **funciona sem JavaScript.** Buscar, filtrar, paginar e ler são navegações comuns, com URL própria e
+  compartilhável. O HTMX entra em dois lugares — o indicador durante a espera e a ampliação da janela de
+  leitura — e nada depende dele.
+
+A interface nasce em `127.0.0.1` e serve `robots.txt` com `Disallow: /`. Expor na rede depende da decisão
+de LGPD, que continua aberta — ver [plano-fase-3.md §12](docs/plano-fase-3.md).
+
+## A API
+
+Rotas documentadas em `/docs` pelo OpenAPI que o FastAPI gera:
 
 | Rota | O que devolve |
 |---|---|
@@ -100,10 +128,16 @@ Quatro rotas, documentadas em `/docs` pelo OpenAPI que o FastAPI gera:
 | `GET /busca?colegiado=…&de=…` | **sem `q`**: a listagem de acórdãos por data, com paginação por keyset (`apos`) |
 | `GET /acordaos/{id}` | metadados do acórdão e a lista de seções, com quantos chunks cada uma tem |
 | `GET /acordaos/{id}/secoes/{secao}` | o inteiro teor da seção e as fronteiras de todos os chunks dela |
+| `GET /acordaos/{id}/secoes/{secao}?de_char=&ate_char=` | uma **janela** da seção, com `n_chars` e as fronteiras dos chunks que ela cruza |
+| `GET /vocabulario` | os valores possíveis de cada filtro fechado, com a contagem de cada um |
 | `GET /saude` | banco, modelo carregado, versão de chunking ativa, cobertura de embeddings e os problemas |
 
 Filtros de `/busca`, todos combináveis entre si e com a consulta: `de`, `ate`, `colegiado`, `relator`,
 `processo`, `tipo_processo`, `tribunal`, `secao`. Paginação: `pagina`, `tamanho` e `recuperados`.
+`destaque=1` acrescenta a cada item o trecho com os termos marcados.
+
+A interface e a API leem a query string pelo **mesmo** código (`web/parametros.py`) e chamam a mesma
+`busca.hibrida`: uma diferença entre as duas é erro de importação, não descoberta em uso.
 
 Três coisas que a resposta declara e que não são detalhe:
 
@@ -198,7 +232,10 @@ src/teiu/
   fusao.py        a fusão RRF e o material da varredura de pesos — funções puras
   filtros.py      os sete filtros de JUR03/JUR04, num lugar só, e a listagem sem consulta
   busca.py        a busca híbrida servível: as duas pernas, a fusão e a página de P-10
-  api.py          os quatro endpoints de §10 sobre FastAPI
+  api.py          os endpoints de JSON sobre FastAPI
+  web/            a interface: parametros (a query string, uma leitura só),
+                  apresentacao (as decisões de tela, puras), paginas (as rotas
+                  HTML), templates/ e estatico/
   latencia.py     a latência do caminho servido, em processo e por HTTP
   explicacao.py   a matriz de EXPLAIN ANALYZE dos filtros
   embedding.py    o serviço de embedding: prefixo de tarefa, GPU e fp16

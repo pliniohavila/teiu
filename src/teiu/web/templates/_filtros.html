@@ -1,0 +1,97 @@
+{#
+  Os sete filtros de §9 da Fase 2, na tela — P-6.
+
+  `<details>` nativo e não JavaScript: o bloco abre sozinho quando há filtro
+  aplicado, e continua funcionando com JS desligado (P-9).
+
+  Cinco dos sete viram lista porque §2.7 mediu que o vocabulário é curto:
+  colegiado 3, relator 17, tipo_processo 36, seção 8, tribunal 1. `tribunal` não
+  aparece — um filtro com um valor só não recorta nada, e ocuparia espaço na
+  tela para oferecer uma escolha que não existe. Ele continua na API, onde custa
+  zero e vale para o dia do segundo tribunal.
+
+  Sem vocabulário — banco fora do ar quando a página montou —, os cinco caem
+  para campo de texto em vez de a página cair. Mesma disciplina do modelo
+  ausente na etapa 10 da Fase 2.
+#}
+<details class="filtros" {% if not p.filtros.vazio %}open{% endif %}>
+  <summary>
+    Filtrar
+    {% if not p.filtros.vazio %}<span class="recorte">{{ p.filtros.descricao }}</span>{% endif %}
+  </summary>
+
+  <div class="grade">
+    <label>Da sessão de
+      <input type="date" name="de" value="{{ p.filtros.de or '' }}"></label>
+    <label>até
+      <input type="date" name="ate" value="{{ p.filtros.ate or '' }}"></label>
+
+    <label>Processo
+      <input type="text" name="processo" value="{{ p.filtros.processo or '' }}"
+             placeholder="012.031/2026-7"></label>
+
+    <label>Relator
+      {% if vocab %}
+        <select name="relator">
+          <option value="">todos</option>
+          {% for v in vocab.relator %}
+            <option value="{{ v.valor }}" {% if p.filtros.relator == v.valor %}selected{% endif %}>
+              {{ v.valor }} ({{ '{:,}'.format(v.acordaos).replace(',', '.') }})</option>
+          {% endfor %}
+        </select>
+      {% else %}
+        <input type="text" name="relator" value="{{ p.filtros.relator or '' }}">
+      {% endif %}
+    </label>
+
+    <label>Tipo de processo
+      {% if vocab %}
+        <select name="tipo_processo">
+          <option value="">todos</option>
+          {% for v in vocab.tipo_processo %}
+            <option value="{{ v.valor }}"
+              {% if v.valor in p.filtros.tipo_processo %}selected{% endif %}>
+              {{ v.valor }} ({{ '{:,}'.format(v.acordaos).replace(',', '.') }})</option>
+          {% endfor %}
+        </select>
+      {% else %}
+        <input type="text" name="tipo_processo"
+               value="{{ p.filtros.tipo_processo|join(' ') }}">
+      {% endif %}
+    </label>
+  </div>
+
+  {% if vocab %}
+    <fieldset class="caixas">
+      <legend>Colegiado</legend>
+      {% for v in vocab.colegiado %}
+        <label class="caixa"><input type="checkbox" name="colegiado" value="{{ v.valor }}"
+          {%- if v.valor in p.filtros.colegiado %} checked{% endif %}>
+          {{ v.valor }} <span class="conta">{{ '{:,}'.format(v.acordaos).replace(',', '.') }}</span></label>
+      {% endfor %}
+    </fieldset>
+
+    {#
+      `secao` é o único dos sete que mora no chunk, e a contagem dele é de
+      trechos e não de acórdãos. Ela fica numa coluna própria de propósito:
+      misturar as duas faria o mesmo número querer dizer coisas diferentes na
+      mesma tela.
+    #}
+    <fieldset class="caixas">
+      <legend>Seção do acórdão <span class="conta">— contagem em trechos</span></legend>
+      {% for v in vocab.secao %}
+        <label class="caixa"><input type="checkbox" name="secao" value="{{ v.valor }}"
+          {%- if v.valor in p.filtros.secao %} checked{% endif %}>
+          {{ ap.nome_da_secao(v.valor) }}
+          <span class="conta">{{ '{:,}'.format(v.trechos).replace(',', '.') }}</span></label>
+      {% endfor %}
+    </fieldset>
+  {% endif %}
+
+  <div class="acoes">
+    <button type="submit">Aplicar</button>
+    {% if not p.filtros.vazio %}
+      <a href="/{% if p.tem_consulta %}?q={{ p.consulta|urlencode }}{% endif %}">limpar os filtros</a>
+    {% endif %}
+  </div>
+</details>

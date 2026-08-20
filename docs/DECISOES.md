@@ -1392,3 +1392,133 @@ reembeddar. O que continua tendo de bater do outro lado é o **modelo**: os veto
 `intfloat/multilingual-e5-small` com prefixo contextual, e embeddar a consulta com outro modelo produz vetor
 de outro espaço — sem erro, só com resultado ruim. As migrações 006/007 travam isso no banco, e
 `./teiu verificar` reprova a mistura.
+
+---
+
+## D-039 — 2026-08-19 22:14 — A interface web: adaptador irmão da API, destaque do próprio analisador, e o inteiro teor em janela · vigente
+
+**Contexto.** A Fase 3 não acrescenta recuperação nenhuma — tudo que ela mostra, a Fase 2 já sabia achar. O
+que ela decide é **o que aparece, em que ordem, com que destaque e quanto se espera por isso**. Duas dessas
+decisões a Fase 2 tinha adiado por escrito: o agrupamento por acórdão de
+[P-6](plano-fase-2.md) e o destaque do trecho de §10. Uma terceira ela tinha **decidido errado**, e só a
+medição desta fase mostrou: §10 previa que a Fase 3 receberia o texto inteiro da seção e pintaria os offsets
+em cima.
+
+**Decisão.**
+
+**1. A interface é o adaptador irmão da API, não uma camada acima dela.** `src/teiu/web/` renderiza HTML;
+`api.py` serializa JSON; os dois recebem os mesmos `Parametros` da **mesma** `web.parametros.parametros_de_busca`
+e chamam a mesma `busca.hibrida`. A interface nunca faz requisição HTTP à própria porta. A assinatura de
+`GET /busca` saiu de `api.py` e virou essa dependência — dezessete nomes, defaults e limites num lugar só.
+
+**2. O destaque sai do mesmo analisador que casou.** `ts_headline` com a configuração `pt_unaccent` e com a
+`tsquery` que a perna lexical montou, aplicado ao **chunk** e com `HighlightAll`. Nunca à seção, nunca por
+`to_tsquery`, nunca por casamento de substring no Python.
+
+**3. O inteiro teor abre em janela, e a API ganha `de_char`/`ate_char`.** A janela padrão é o trecho mais
+6.000 caracteres de cada lado; ampliar e pedir a seção inteira são explícitos, com o tamanho escrito antes
+do clique.
+
+**4. Não se agrupa por acórdão; marca-se a repetição.** É a resposta ao que P-6 da Fase 2 deixou "para a
+apresentação".
+
+**5. Filtro é vocabulário fechado onde o corpus é fechado.** `colegiado`, `relator`, `tipo_processo` e
+`secao` viram lista com a contagem ao lado, derivada do corpus e calculada uma vez na subida.
+`processo` e as datas continuam campo livre. `tribunal` sai da tela — um valor só — e continua na API.
+
+**6. Campo ausente é dito, não escondido.** Acórdão sem `url_processo` não gera `href`; sem `data_sessao`
+não imprime data.
+
+**7. Tudo funciona sem JavaScript. O HTMX entra em dois lugares e nada depende dele.** Isto **estreita a
+premissa 5** do plano de desenvolvimento, que escrevia "templates + HTMX" como o mecanismo padrão: aqui ele
+passa a ser o incremento de dois casos — o indicador durante a espera, e a ampliação da janela de leitura
+sem perder a posição. Os dois caminhos renderizam o **mesmo HTML**, porque o HTMX recorta com `hx-select` o
+mesmo fragmento que a navegação comum entregaria; não há um segundo caminho de render no servidor.
+
+**8. A interface nasce em `127.0.0.1` e serve `robots.txt` com `Disallow: /`.**
+
+**9. Erro é página nas rotas de página e JSON nas rotas de JSON** — por caminho, nunca por `Accept`.
+
+**Por quê.**
+
+**O desenho do inteiro teor que a Fase 2 previu não sobrevive à distribuição do corpus.** Do ponto de vista
+de um trecho sorteado — que é o caminho real, alguém clica num resultado —, a seção que o contém tem:
+
+| | chars |
+|---|---:|
+| p50 | 33.051 |
+| p90 | **189.921** |
+| p99 | 743.027 |
+| máximo | **2.151.868** |
+| acima de 100 KB | **20,63% dos trechos** |
+
+Um em cada cinco cliques baixaria mais de 100 KB. **E o custo não é do banco**: ler os 2,1 MB da maior seção
+custa 10 ms, e a janela de 20.000 custa 17 ms. Quem paga são a rede e o navegador. Medido no pior caso do
+corpus, pela porta da interface: **9.542 B contra 2.217.723 B**.
+
+**A mesma medição pegou um segundo caso, e §10 da Fase 2 o tinha escrito ao contrário.** Aquele texto diz
+que mandar as fronteiras de todos os chunks junto "custa alguns inteiros" — certo por chunk, **errado por
+seção**: a pior tem 1.639 chunks, e a lista deles pesava **190 KB de JSON contra 41 KB de texto**. Com a
+lista podada para a janela, a mesma requisição caiu de 220.097 B para 45.947 B. É o modo de falha que a
+Fase 2 encontrou duas vezes — o `k` do RRF na etapa 8, o `iterative_scan` na 9: escolha certa no eixo em que
+foi medida, nunca medida no eixo em que passou a doer.
+
+**O destaque por substring mentiria sobre o motivo do resultado.** Na busca "sobrepreço em contrato de obra
+pública" sobre o corpus real, as 144 marcas de uma página são 122 `sobrepreço`, 13 `Sobrepreço`, 8
+`sobrepreços` e 1 `Sobrepreços`: **22 delas um substring não pegaria**. O que casou foi o radical
+`sobreprec`, e é ele que a fusão ordenou — destacar outra coisa seria exibir uma explicação falsa do
+ranking, no produto cuja premissa inteira é rastreabilidade.
+
+**`HighlightAll` não é detalhe de configuração: é o que mantém JUR07 de pé.** O padrão do `ts_headline`
+devolve fragmentos com elisão, e aí o texto na tela deixaria de ser `secao.texto[char_inicio:char_fim]`.
+Conferido em 300 chunks: com `HighlightAll`, tirar as marcas devolve o literal em 300 de 300.
+
+**O agrupamento não se paga porque a página já é quase toda de acórdãos distintos.** Quarenta buscas reais,
+página de 20: **16 acórdãos distintos de mediana** (11 a 19). Agrupar seria caixa em volta de item solitário
+em quase toda página, e cobraria onde dói — obrigaria a inventar um escore de grupo, que não é o RRF que a
+Fase 2 mediu. O caso real é a repetição ocasional: o máximo medido foi 7 trechos de um acórdão só, e a marca
+resolve isso sem estrutura.
+
+**O vocabulário é curto o bastante para virar lista.** `tribunal` 1, `colegiado` 3, `secao` 8, `relator`
+**17**, `tipo_processo` **36**, contra `unidade_tecnica` com 764 — que por isso fica de fora. Numa API,
+`relator` casando por trecho do nome é o desenho certo; numa tela com 17 valores, a lista **é** a resposta, e
+digitar deixa de ser uma forma de errar em silêncio.
+
+**A âncora tem buracos, e eles são poucos e nomeáveis.** Em 102.303 acórdãos: **185** sem `processo` e
+`url_processo`, **31** sem `data_sessao`, e **73.396 (71,7%)** sem `sumario`. Os dois primeiros números são
+pequenos demais para aparecer num teste feito à mão e frequentes demais para não aparecer em uso; o terceiro
+tira o sumário de estrutura do cartão de resultado e o põe como bônus.
+
+**A espera é o risco nº 1 da fase, e ela não é de interface.** Sobre enunciados do gabarito — o texto mais
+parecido com o que alguém digitaria numa caixa de busca jurídica —, a busca custa **p50 de 3,46 s, p95 de
+7,70 s e máximo de 21,88 s**, contra os 2,80 s que a etapa 10 da Fase 2 mediu nos cenários dela. Não é
+contradição: é outro conjunto de consultas, e é o desta fase que importa. A cauda é o achado. Nada disso é
+novidade sobre *onde* o tempo está — 78% na perna lexical, desde [D-037](#d-037) —, e a fase não conserta
+isso. O que ela faz é não tratar a espera como detalhe de estilo: a tela diz o que está fazendo, quanto
+costuma levar, e mostra o tempo de cada perna no rodapé de toda busca.
+
+**O que foi descartado.**
+
+*Negociação de conteúdo por `Accept`.* A mesma URL devolvendo JSON ou HTML conforme o cabeçalho transforma
+"cole este link para alguém" numa promessa condicional, e faria o erro que a pessoa vê ser um objeto
+diferente do erro que se reproduz no `curl`. Endereços diferentes para coisas diferentes:
+`/acordaos/{id}` é JSON, `/acordaos/{id}/ler` é página.
+
+*A interface chamando a própria API por HTTP.* Segunda serialização, segundo socket e — o que custa — uma
+segunda leitura da query string, que é onde as duas divergiriam sem dar erro.
+
+*Um segundo caminho de render para os fragmentos do HTMX.* `hx-select` recorta do lado do cliente o mesmo
+HTML que a navegação comum entrega. Um endpoint de fragmento economizaria alguns KB e criaria o segundo
+caminho que P-2 existe para não ter.
+
+*Etapa de build.* Sem npm, sem bundler. O custo de um build não é o build: é passar a ser mais uma coisa que
+precisa estar certa para o produto subir, contra a promessa de "reprodutível por um comando" da Fase 0.
+
+*`unidade_tecnica` como filtro.* 764 valores não são vocabulário, são catálogo — e uma lista de 764 itens não
+responde nada antes do clique.
+
+**Consequência.** A busca deixa de exigir que se fale HTTP. E a decisão de **LGPD** para de poder ser
+adiada por falta de superfície: existe agora uma tela que faz busca full-text sobre nomes de pessoas, e o
+que separa ela de estar exposta é um `--host`. Enquanto a decisão não vier, a interface é local e não
+indexável — o código não a toma no lugar do dono, mas também não deixa um `0.0.0.0` distraído virar índice
+de busca público.

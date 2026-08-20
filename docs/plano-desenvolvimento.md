@@ -278,9 +278,18 @@ caberia no orçamento desta máquina.
 
 ### Fase 3 — Interface web
 
-- [ ] Busca com filtros, resultados com trecho destacado, visualização do inteiro teor.
-- [ ] Cada resultado exibe a âncora completa de JUR07: acórdão, colegiado, relator, data, trecho literal e
-  link permanente.
+Detalhada em [plano-fase-3.md](plano-fase-3.md), com as medições que derrubaram o desenho que a Fase 2
+previa para o inteiro teor e resolveram o agrupamento que P-6 daquela fase adiou.
+
+- [x] Busca com filtros, resultados com trecho destacado, visualização do inteiro teor. *(Etapas 1 a 4,
+  [D-039](DECISOES.md): `./teiu servir` sobe a interface e a API no mesmo processo, pela **mesma** leitura
+  de query string. O destaque é `ts_headline` com a `tsquery` da própria perna lexical — buscar
+  "sobrepreço" marca `sobrepreços` e `Sobrepreço`, porque foi o radical que casou. E o inteiro teor abre em
+  **janela**: a medição derrubou o desenho de §10 da Fase 2, porque a seção que contém um trecho sorteado
+  tem p90 de 190 KB e máximo de 2,1 MB — a janela custa 9,5 KB contra 2,2 MB no pior caso do corpus.)*
+- [x] Cada resultado exibe a âncora completa de JUR07: acórdão, colegiado, relator, data, trecho literal e
+  link permanente. *(Etapa 1. E onde o dado do TCU não tem o campo — 185 acórdãos sem processo, 31 sem data
+  —, a tela **diz que falta** em vez de renderizar um `href` que abre uma página de erro do tribunal.)*
 - [ ] **Entrega:** produto utilizável por quem não fala HTTP.
 
 ### Fase 4 — Linhas de entendimento *(JUR05, JUR06, JUR08)*

@@ -313,7 +313,10 @@ def test_sem_consulta_a_pagina_inicial_nao_busca(cliente):
     """A página inicial e a de resultados são a mesma em dois estados (§5), e o
     estado sem consulta não pode disparar uma busca de 3,5 s por engano."""
     html = cliente.get("/").text
-    assert "resultados" not in html
+    # `contagem` e `resultado` só existem quando alguma coisa foi buscada: a
+    # primeira é o "N trechos em M acórdãos", a segunda é o cartão de cada item.
+    assert 'class="contagem"' not in html
+    assert 'class="resultado"' not in html
     assert "costuma levar de 3 a 8 segundos" in html
 
 
@@ -330,6 +333,99 @@ def test_o_html_do_corpus_e_escapado(cliente, conn):
     html = cliente.get("/", params={"q": "sobrepreco"}).text
     assert "<script>alert" not in html
     assert "&lt;script&gt;" in html
+
+
+# ---------------------------- os filtros e o caminho sem consulta (etapa 4)
+
+def test_o_filtro_sem_consulta_cai_na_listagem_por_data(cliente, conn):
+    """§9 da Fase 2 na tela: filtrou e não escreveu nada, é a lista de acórdãos.
+
+    Forma própria e não a lista de trechos com campos em branco — sem consulta
+    nada casou em lugar nenhum, e inventar `char_inicio` para um item sem trecho
+    diria que a busca respondeu quando ela nem rodou.
+    """
+    _corpus(conn)
+    html = cliente.get("/", params={"colegiado": "Camara Teste"}).text
+    assert "acórdãos no recorte" in html or "acórdão no recorte" in html
+    assert "próximos" in html or 'class="resultado"' in html
+    assert "da seção</span>" not in html, (
+        "listagem não tem offset porque não tem trecho")
+
+
+def test_a_secao_e_ignorada_na_listagem_e_a_tela_diz(cliente, conn):
+    """O mesmo aviso que a API dá desde a etapa 10, e pelo mesmo motivo: `secao`
+    é atributo de trecho, e "tem algum chunk de VOTO" é verdade para todos."""
+    _corpus(conn)
+    html = cliente.get("/", params={"colegiado": "Camara Teste",
+                                    "secao": "VOTO"}).text
+    assert "não se aplica a uma listagem de acórdãos" in html
+
+
+def test_o_formulario_traz_o_vocabulario_com_a_contagem(cliente, conn):
+    """P-6: "Plenário (13.434)" responde antes do clique a pergunta que o clique
+    faria — e o valor vem do corpus, não de uma lista escrita à mão."""
+    _corpus(conn)
+    html = cliente.get("/").text
+    assert '<select name="relator">' in html
+    assert "FULANO DE TAL" in html and "SICRANO DE TAL" in html
+    assert 'name="colegiado" value="Plenário Teste"' in html
+    # `tribunal` tem um valor só (§2.7): um filtro que não recorta nada não
+    # ocupa espaço na tela, mesmo continuando na API.
+    assert 'name="tribunal"' not in html
+
+
+def test_o_filtro_aplicado_volta_marcado_no_formulario(cliente, conn):
+    """Sem isso, aplicar um filtro e paginar limparia a tela do recorte que
+    ainda está valendo — a pessoa veria o resultado de um filtro que o
+    formulário diz não estar aplicado."""
+    _corpus(conn)
+    html = cliente.get("/", params={"q": "sobrepreco",
+                                    "colegiado": "Camara Teste"}).text
+    assert 'value="Camara Teste" checked>' in html
+    assert 'value="Plenário Teste" checked>' not in html
+    assert '<details class="filtros" open>' in html, (
+        "com filtro aplicado o bloco abre sozinho")
+
+
+def test_a_tela_funciona_sem_javascript(cliente, conn):
+    """P-9: buscar, filtrar, paginar e ler são navegações comuns.
+
+    O teste não roda JavaScript nenhum — o `TestClient` não tem motor de JS —, e
+    é justamente isso que o torna a prova: tudo que ele consegue exercitar é o
+    caminho sem JS. Se algum passo dependesse do HTMX, ele falharia aqui.
+    """
+    _corpus(conn)
+    assert cliente.get("/", params={"q": "sobrepreco"}).status_code == 200
+    assert cliente.get("/", params={"q": "sobrepreco", "pagina": 2,
+                                    "tamanho": 2}).status_code == 200
+    assert cliente.get("/", params={"colegiado": "Camara Teste"}).status_code == 200
+    assert cliente.get("/estatico/htmx.min.js").status_code == 200, (
+        "vendorizado, e não de CDN")
+
+
+def test_o_erro_e_pagina_na_tela_e_json_na_api(cliente):
+    """"Produto utilizável por quem não fala HTTP" inclui o dia em que dá
+    errado. `{"detail":"..."}` na tela é literalmente falar HTTP com quem a fase
+    prometeu não obrigar a falar HTTP.
+
+    E o contrário também: a rota de JSON continua devolvendo JSON, porque quem a
+    consome trata o corpo do erro como contrato.
+    """
+    vazio = "00000000-0000-0000-0000-000000000000"
+    for endereco, codigo in ((f"/acordaos/{vazio}/ler", 404),
+                             ("/acordaos/nao-e-uuid/ler", 400),
+                             ("/?pagina=0", 422)):
+        resposta = cliente.get(endereco)
+        assert resposta.status_code == codigo
+        assert "<html" in resposta.text, endereco
+        assert "voltar para a busca" in resposta.text
+
+    for endereco, codigo in ((f"/acordaos/{vazio}", 404),
+                             ("/busca?q=x&pagina=0", 422)):
+        resposta = cliente.get(endereco)
+        assert resposta.status_code == codigo
+        assert "<html" not in resposta.text, endereco
+        assert resposta.json(), "o corpo estruturado continua sendo o contrato"
 
 
 def test_a_interface_nao_e_indexavel(cliente):

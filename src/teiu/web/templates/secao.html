@@ -37,10 +37,19 @@
     {% endif %}
   </p>
 
+  <div id="teor">
   <div class="inteiro-teor">{% if alvo %}{% for texto, e_o_trecho in ap.partes_da_janela(dados.texto, inicio, alvo.char_inicio, alvo.char_fim) %}{% if e_o_trecho %}<mark class="alvo">{{ texto }}</mark>{% else %}{{ texto }}{% endif %}{% endfor %}{% else %}{{ dados.texto }}{% endif %}</div>
 
   {% if not completa %}
-  <nav class="ampliar">
+  {#
+    `hx-select="#teor"` recorta a mesma página que o link comum entregaria — o
+    mesmo HTML pelos dois caminhos. O que o HTMX acrescenta aqui é a única coisa
+    que ele acrescenta: não recarregar a página inteira, e portanto não perder
+    onde a pessoa estava lendo. Sem JS, o link navega e funciona.
+  #}
+  <nav class="ampliar"
+       hx-target="#teor" hx-select="#teor" hx-swap="outerHTML"
+       hx-push-url="true">
     {% if inicio > 0 %}
       <a href="{{ base }}?de_char={{ [inicio - 20000, 0]|max }}&amp;ate_char={{ fim }}{% if chunk %}&amp;chunk={{ chunk }}{% endif %}">
         ← mais 20 mil antes</a>
@@ -57,5 +66,6 @@
       ler a seção inteira — {{ ap.em_caracteres(dados.n_chars) }}</a>
   </nav>
   {% endif %}
+  </div>
 </article>
 {% endblock %}

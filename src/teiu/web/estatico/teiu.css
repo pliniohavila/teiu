@@ -85,6 +85,54 @@ button {
   cursor: pointer;
 }
 
+/* ------------------------------------------------------------- os filtros */
+
+.filtros {
+  margin-top: .75rem;
+  border: 1px solid var(--linha); border-radius: 6px;
+  background: var(--papel); padding: .625rem .875rem;
+}
+.filtros summary { cursor: pointer; font-size: .875rem; font-weight: 600; }
+.filtros .recorte { font-weight: 400; color: var(--tinta-fraca); margin-left: .5rem; }
+
+.filtros .grade {
+  display: grid; gap: .625rem 1rem; margin-top: .875rem;
+  grid-template-columns: repeat(auto-fit, minmax(13rem, 1fr));
+}
+.filtros label { display: flex; flex-direction: column; gap: .25rem;
+                 font-size: .8125rem; color: var(--tinta-fraca); }
+.filtros select { max-width: 100%; }
+
+.caixas {
+  border: 0; padding: .75rem 0 0; margin: 0;
+  display: flex; gap: .25rem 1rem; flex-wrap: wrap; align-items: center;
+}
+.caixas legend { font-size: .8125rem; color: var(--tinta-fraca); padding: 0; }
+.caixas .caixa {
+  flex-direction: row; align-items: center; gap: .375rem;
+  color: var(--tinta); font-size: .875rem;
+}
+.caixas .conta { color: var(--tinta-fraca); font-size: .75rem; }
+
+.filtros .acoes {
+  display: flex; gap: 1rem; align-items: center;
+  margin-top: .875rem; font-size: .8125rem;
+}
+
+/* --------------------------------------------------------------- a espera */
+
+/* Escondido por padrão e revelado pelo HTMX enquanto a requisição corre. Sem
+   JS a linha nunca aparece — e nem precisa: ali o navegador mostra a espera
+   dele, na barra de endereço. */
+#esperando { display: none; }
+#esperando.htmx-request {
+  display: block;
+  border-left: 3px solid var(--destaque);
+  background: var(--papel);
+  padding: .625rem .875rem; margin: 0 0 1rem;
+  font-size: .875rem; color: var(--tinta-fraca);
+}
+
 /* ---------------------------------------------------------- os resultados */
 
 .contagem { color: var(--tinta-fraca); font-size: .875rem; margin: 0 0 1rem; }
@@ -179,7 +227,7 @@ mark {
   display: flex; gap: 1rem; flex-wrap: wrap;
   font-size: .75rem; color: var(--tinta-fraca);
 }
-.rodape .aviso-inline { color: var(--erro); }
+.rodape .aviso-inline, .contagem .aviso-inline { color: var(--erro); }
 
 /* ------------------------------------------------- as páginas de leitura */
 
@@ -225,3 +273,7 @@ mark.alvo { background: var(--marca); box-shadow: 0 0 0 .25rem var(--marca); }
   border: 1px solid var(--linha); border-radius: 6px;
   background: var(--papel); padding: .5rem .75rem;
 }
+
+.erro { max-width: 34rem; }
+.erro h1 { font-size: 1.375rem; margin: 1rem 0 .5rem; }
+.erro p { color: var(--tinta-fraca); }

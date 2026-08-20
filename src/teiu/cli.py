@@ -902,6 +902,10 @@ def _aferir_api(args) -> int:
     diferença entre as duas colunas é o tamanho desse acréscimo. Rodar os dois
     na mesma leva é o que permite dizer se vale mexer em algum deles.
     """
+    if args.html and not args.url:
+        print("erro: --html mede a página servida e precisa de --url; suba o "
+              "servidor com `./teiu servir` primeiro", file=sys.stderr)
+        return 1
     versao = _versao_de(args)
     variante = _variante_de(args, versao)
     embeddador = None
@@ -928,6 +932,17 @@ def _aferir_api(args) -> int:
             rodada = latencia.medir_por_http(
                 args.url, consultas, cenario, aquecimento=args.aquecer,
                 recuperados=args.recuperados)
+            if args.html:
+                # Intercaladas por consulta, alternando quem vai primeiro. A
+                # primeira versão rodava as duas em sequência e mediu o cache:
+                # o HTML saiu mais rápido que o JSON em quatro dos cinco
+                # cenários, porque encontrava quentes as mesmas páginas que a
+                # rodada anterior acabara de trazer.
+                rodada, html = latencia.medir_par_por_http(
+                    args.url, consultas, cenario, aquecimento=args.aquecer,
+                    recuperados=args.recuperados)
+                rodadas.append(rodada)
+                rodada = html
         else:
             rodada = latencia.medir_em_processo(
                 db.conectar, consultas, cenario, embeddador=embeddador,
@@ -939,7 +954,8 @@ def _aferir_api(args) -> int:
 
     cabecalho = [
         "Cabeçalho (§11)",
-        f"  onde ................ {args.url or 'em processo, sem HTTP'}",
+        f"  onde ................ {args.url or 'em processo, sem HTTP'}"
+        + ("  ·  JSON e HTML lado a lado (Fase 3, etapa 4)" if args.html else ""),
         f"  chunking ............ {versao} — {estado['chunks']:,} chunks",
         f"  variante ............ {estado['variante']}",
         f"  vetores ............. {estado['vetores']:,} de "
@@ -2045,6 +2061,9 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--url", default=None,
                    help="com --aferir: mede por HTTP contra um servidor já no "
                         "ar, em vez de em processo")
+    p.add_argument("--html", action="store_true",
+                   help="com --aferir --url: mede também a página da interface "
+                        "em cada cenário, lado a lado com o JSON (Fase 3)")
     p.add_argument("--consultas", type=int, default=latencia.CONSULTAS,
                    help=f"com --aferir: medidas por cenário (padrão {latencia.CONSULTAS})")
     p.add_argument("--aquecer", type=int, default=latencia.AQUECIMENTO,

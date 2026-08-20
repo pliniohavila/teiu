@@ -2,15 +2,36 @@
 {% block titulo %}{% if p.tem_consulta %}{{ p.consulta[:60] }} — Teiú{% else %}Teiú{% endif %}{% endblock %}
 
 {% block conteudo %}
-<form class="caixa" method="get" action="/">
+{#
+  `method="get"` de verdade, e o HTMX por cima: sem JS o formulário navega e a
+  página inteira volta; com JS ele troca só a lista, empurra a mesma URL para o
+  histórico e mostra o indicador. Os dois caminhos renderizam **o mesmo HTML** —
+  `hx-select` recorta do lado do cliente o mesmo `#resultados` que a navegação
+  comum entregaria, e é por isso que não há um segundo caminho de render no
+  servidor para divergir do primeiro.
+#}
+<form class="caixa" method="get" action="/"
+      hx-get="/" hx-target="#resultados" hx-select="#resultados"
+      hx-swap="outerHTML" hx-push-url="true" hx-indicator="#esperando">
   <label class="rotulo" for="q">O que você quer achar na jurisprudência do TCU</label>
   <div class="linha">
     <input type="search" id="q" name="q" value="{{ p.consulta }}" autofocus
            placeholder="uma tese, uma pergunta, um trecho — texto livre">
     <button type="submit">Buscar</button>
   </div>
+  {% include "_filtros.html" %}
 </form>
 
+{#
+  O indicador mora **fora** de `#resultados`, senão o swap o levaria embora
+  junto com a lista antiga. A frase é a de P-10: a espera não vai sumir nesta
+  fase, então a escolha é entre uma espera explicada e uma espera misteriosa.
+#}
+<p id="esperando" class="esperando" role="status">
+  consultando as duas pernas da busca — costuma levar de 3 a 8 segundos
+</p>
+
+<div id="resultados">
 {% if resposta is not none %}
   {% include "_resultados.html" %}
 {% else %}
@@ -21,4 +42,5 @@
     <p class="ressalva">A busca costuma levar de 3 a 8 segundos.</p>
   </section>
 {% endif %}
+</div>
 {% endblock %}

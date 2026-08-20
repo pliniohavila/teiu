@@ -1,0 +1,68 @@
+{% extends "base.html" %}
+{% block titulo %}{{ p.filtros.descricao }} — Teiú{% endblock %}
+
+{% block conteudo %}
+<form class="caixa" method="get" action="/"
+      hx-get="/" hx-target="#resultados" hx-select="#resultados"
+      hx-swap="outerHTML" hx-push-url="true" hx-indicator="#esperando">
+  <label class="rotulo" for="q">O que você quer achar na jurisprudência do TCU</label>
+  <div class="linha">
+    <input type="search" id="q" name="q" value="{{ p.consulta }}"
+           placeholder="uma tese, uma pergunta, um trecho — texto livre">
+    <button type="submit">Buscar</button>
+  </div>
+  {% include "_filtros.html" %}
+</form>
+
+{#
+  O caminho sem consulta de §9 da Fase 2 — filtrou e não escreveu nada.
+
+  Forma própria, e não a lista de resultados com campos em branco: sem consulta
+  nada casou em lugar nenhum, então não há trecho, não há offset e não há
+  posição de perna. Inventar essas colunas vazias seria dizer que a busca
+  respondeu quando ela nem rodou.
+
+  Sem número de página, porque a paginação aqui é keyset — e keyset não tem
+  número. É a única da plataforma que é estável sobre o corpus inteiro, porque a
+  ordem é por data.
+#}
+<p id="esperando" class="esperando" role="status">
+  consultando as duas pernas da busca — costuma levar de 3 a 8 segundos
+</p>
+
+<div id="resultados">
+<p class="contagem">
+  <strong>{{ '{:,}'.format(total).replace(',', '.') }}</strong>
+  acórdão{{ '' if total == 1 else 's' }} no recorte <em>{{ p.filtros.descricao }}</em>,
+  do mais recente para o mais antigo.
+  {% if aviso %}<span class="aviso-inline">{{ aviso }}</span>{% endif %}
+</p>
+
+<ol class="resultados">
+{% for a in acordaos %}
+  <li class="resultado">
+    <div class="cabeca">
+      <span class="titulo">
+        <a href="/acordaos/{{ a.acordao_id }}/ler">{{ ap.rotulo(a) }}</a></span>
+      {% if a.colegiado %}<span class="etiqueta">{{ a.colegiado }}</span>{% endif %}
+    </div>
+    <div class="meta">
+      {% if a.relator %}<span>Rel. {{ a.relator }}</span>{% endif %}
+      {% if a.data_sessao %}<span>sessão de {{ ap.data_br(a.data_sessao) }}</span>{% endif %}
+      {% if a.processo %}<span>Processo {{ a.processo }}</span>{% endif %}
+      {% if a.tipo_processo %}<span>{{ a.tipo_processo }}</span>{% endif %}
+    </div>
+    {% for falta in ap.ausencias(a) %}<p class="ausencia">{{ falta }}</p>{% endfor %}
+  </li>
+{% endfor %}
+</ol>
+
+{% if proxima %}
+  <nav class="paginacao">
+    <a href="/?{{ ap.query(p, apos=proxima) }}">próximos {{ p.tamanho }} →</a>
+  </nav>
+{% endif %}
+
+<p class="tempo">{{ '%.2f'|format(segundos) }} s</p>
+</div>
+{% endblock %}

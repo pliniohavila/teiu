@@ -13,6 +13,16 @@
 <title>{% block titulo %}Teiú{% endblock %}</title>
 <link rel="stylesheet" href="/estatico/teiu.css">
 <link rel="icon" href="data:,">
+{#
+  HTMX 2.0.4, servido do repositório e não de CDN (P-9), sha256
+  e209dda5c8235479f3166defc7750e1dbcd5a5c1808b7792fc2e6733768fb447.
+
+  `defer` porque nada na página depende dele para funcionar: toda navegação é um
+  formulário ou um link comum, e o que o HTMX acrescenta são as duas coisas de
+  P-9 — o indicador durante os 3,5 s a 7,7 s de §2.6, e não perder a posição de
+  leitura ao ampliar a janela do inteiro teor.
+#}
+<script src="/estatico/htmx.min.js" defer></script>
 </head>
 <body>
 <header class="topo">

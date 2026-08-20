@@ -18,6 +18,7 @@ alguém" numa promessa condicional. Endereços diferentes para coisas diferentes
 
 from __future__ import annotations
 
+import time
 from pathlib import Path
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
@@ -26,6 +27,7 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
 from .. import busca as mod_busca
+from .. import filtros as mod_filtros
 from . import apresentacao
 from .parametros import ParametroInvalido, Parametros, parametros_de_busca
 
@@ -60,6 +62,71 @@ def montar(app, estado) -> None:
 
     app.mount("/estatico", StaticFiles(directory=str(ESTATICO)), name="estatico")
     app.include_router(_rotas(templates, estado))
+    _erros_em_html(app, templates)
+
+
+# Como cada código vira frase. O texto é do produto e não do protocolo: "404"
+# não é uma resposta para quem não fala HTTP, e a promessa da fase é
+# exatamente essa pessoa.
+TITULOS = {
+    400: "O endereço tem alguma coisa errada",
+    404: "Isto não está aqui",
+    422: "Um dos valores do endereço não serve",
+    500: "Alguma coisa quebrou do nosso lado",
+}
+
+
+def _e_interface(caminho: str) -> bool:
+    """Se este endereço é uma página, e não uma rota de JSON.
+
+    Por caminho e não por `Accept`: a mesma escolha de §5 do plano. Um navegador
+    manda `Accept: text/html` e um `curl` não, e fazer o formato do erro depender
+    disso significaria que o erro que a pessoa vê e o erro que se reproduz na
+    linha de comando são objetos diferentes.
+    """
+    return caminho == "/" or caminho == "/robots.txt" or "/ler" in caminho
+
+
+def _erros_em_html(app, templates: Jinja2Templates) -> None:
+    """404 e 400 viram página nas rotas de página, e continuam JSON nas de JSON.
+
+    Sem isto, "o acórdão não existe" chega a quem clicou num link velho como
+    `{"detail":"..."}` na tela — que é literalmente falar HTTP com quem a fase
+    prometeu não obrigar a falar HTTP.
+    """
+    from fastapi.exceptions import RequestValidationError
+    from starlette.exceptions import HTTPException as ErroHTTP
+
+    anterior_http = app.exception_handlers.get(ErroHTTP)
+    anterior_validacao = app.exception_handlers.get(RequestValidationError)
+
+    def pagina(request: Request, codigo: int, detalhe: str):
+        return templates.TemplateResponse(
+            request, "erro.html",
+            {"codigo": codigo,
+             "titulo": TITULOS.get(codigo, "Não deu"),
+             "detalhe": detalhe},
+            status_code=codigo)
+
+    async def http(request: Request, exc):
+        if _e_interface(request.url.path):
+            return pagina(request, exc.status_code, str(exc.detail))
+        return await anterior_http(request, exc)
+
+    async def validacao(request: Request, exc):
+        if _e_interface(request.url.path):
+            # Os erros do Pydantic são uma lista de dicionários com `loc` e
+            # `msg`. Na tela vira uma frase; o detalhe estruturado continua
+            # inteiro na rota de JSON, para quem o usa como contrato.
+            quais = ", ".join(
+                str(e.get("loc", ["?"])[-1]) for e in exc.errors()) or "?"
+            return pagina(request, 422,
+                          f"O valor de `{quais}` no endereço não é aceito. "
+                          "Volte e tente de novo pela própria página.")
+        return await anterior_validacao(request, exc)
+
+    app.add_exception_handler(ErroHTTP, http)
+    app.add_exception_handler(RequestValidationError, validacao)
 
 
 def _rotas(templates: Jinja2Templates, estado) -> APIRouter:
@@ -73,14 +140,34 @@ def _rotas(templates: Jinja2Templates, estado) -> APIRouter:
     def robots() -> str:
         return ROBOTS
 
+    def _vocabulario():
+        """Os valores dos filtros, ou `None` se o banco não respondeu.
+
+        `None` faz o formulário cair para campos de texto em vez de a página
+        cair — a mesma degradação declarada que a etapa 10 da Fase 2 aplicou ao
+        modelo ausente. Uma tela de busca que se recusa a existir porque a
+        contagem de colegiados falhou seria pior do que uma sem as listas.
+        """
+        try:
+            return estado.vocabulario()
+        except Exception:                         # noqa: BLE001
+            return None
+
     @router.get("/", response_class=HTMLResponse)
     def busca(request: Request, p: Parametros = Depends(parametros_de_busca)):
         """A página inicial **é** a página de resultados, em outro estado.
 
         Separá-las duplicaria o formulário — e o formulário é o lugar onde a
         interface e a API combinam de aceitar as mesmas coisas.
+
+        Três estados, e são os mesmos três de `GET /busca`: sem consulta e sem
+        filtro, a tela inicial; com consulta, a busca híbrida; sem consulta e com
+        filtro, a listagem por data de §9. A API responde 400 no primeiro porque
+        um cliente que chamou sem nada errou; a tela não, porque é assim que
+        alguém chega nela.
         """
-        contexto = {"p": p, "resposta": None, "ordinais": {}}
+        contexto = {"p": p, "resposta": None, "ordinais": {},
+                    "vocab": _vocabulario()}
         if p.tem_consulta:
             # `destaque=True` fixo e não vindo da query string: uma tela sem
             # destaque não é uma opção que alguém queira, e deixá-la
@@ -91,7 +178,47 @@ def _rotas(templates: Jinja2Templates, estado) -> APIRouter:
                 conn, p.consulta, **p.com(destaque=True).argumentos(estado)))
             contexto["resposta"] = resposta
             contexto["ordinais"] = apresentacao.ordinais(resposta.itens)
+        elif not p.filtros.vazio:
+            contexto.update(_listagem(p))
+            return templates.TemplateResponse(request, "listagem.html", contexto)
         return templates.TemplateResponse(request, "busca.html", contexto)
+
+    def _listagem(p: Parametros) -> dict:
+        """O caminho sem consulta de §9 — o mesmo que a API serve, com keyset."""
+        try:
+            cursor = p.cursor()
+        except ParametroInvalido as exc:
+            raise HTTPException(400, str(exc)) from exc
+        sem_secao = p.filtros_da_listagem
+        inicio = time.monotonic()
+
+        def trabalho(conn):
+            return (mod_filtros.contar_acordaos(conn, sem_secao),
+                    mod_filtros.listar(conn, sem_secao, limite=p.tamanho,
+                                       apos=cursor))
+
+        total, acordaos = em_conexao(trabalho)
+        proxima = None
+        if len(acordaos) == p.tamanho and acordaos:
+            data, ident = acordaos[-1].cursor
+            proxima = f"{data.isoformat() if data else ''},{ident}"
+        return {
+            "total": total,
+            # `Referencia` e não o `Acordao` cru: é o que `apresentacao` sabe
+            # rotular, e é o que faz a ausência de link permanente (P-7) ser
+            # tratada aqui do mesmo jeito que na lista de trechos.
+            "acordaos": [mod_busca.Referencia(
+                acordao_id=str(a.acordao_id), num=a.num_acordao,
+                ano=a.ano_acordao, colegiado=a.colegiado, relator=a.relator,
+                data_sessao=a.data_sessao, processo=a.processo,
+                tipo_processo=a.tipo_processo, url_processo=a.url_processo)
+                for a in acordaos],
+            "proxima": proxima,
+            "segundos": time.monotonic() - inicio,
+            "aviso": ("`seção` é atributo de trecho e não se aplica a uma "
+                      "listagem de acórdãos: ignorado" if p.filtros.secao
+                      else None),
+        }
 
     @router.get("/acordaos/{acordao_id}/ler", response_class=HTMLResponse)
     def ler_acordao(request: Request, acordao_id: str):

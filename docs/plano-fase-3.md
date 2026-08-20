@@ -445,7 +445,7 @@ ninguém ver.
 |---|---|
 | `./teiu servir` | passa a subir **a interface e a API** no mesmo processo; `/` é a busca, `/docs` continua sendo o OpenAPI |
 | `./teiu servir --so-api` | sem a interface — é o que um consumidor programático instala, e o que mede a API sem o HTML no meio |
-| `./teiu servir --aferir --html` | ✳ *etapa 4*: a latência **da página**, fim a fim, do jeito de §2.6: render incluído, comparada lado a lado com a mesma busca em JSON |
+| `./teiu servir --aferir --url … --html` | ✅ *etapa 4*: a latência **da página**, fim a fim, comparada com a mesma busca em JSON — **intercaladas consulta a consulta**, alternando quem vai primeiro, porque em sequência o segundo modo mede o cache que o primeiro encheu (§15) |
 
 ---
 
@@ -561,6 +561,41 @@ já era esperado desde a etapa 10 da Fase 2 (13 ms de framework).
 
 **295 testes** (14 novos).
 
+### Etapa 2 — O destaque ✅ *19/08/2026*
+
+`ts_headline` com a `tsquery` da própria perna lexical, sobre o chunk, com `HighlightAll`. A API ganha
+`destaque=1`; a interface liga sempre.
+
+**`HighlightAll` não é detalhe de configuração — é o que torna o destaque compatível com JUR07.** O padrão
+do `ts_headline` devolve **fragmentos** com elisão, e aí o texto na tela deixaria de ser
+`secao.texto[char_inicio:char_fim]`: a âncora apontaria para um recorte que a página não mostra inteira.
+Medido em 300 chunks: com `HighlightAll`, tirar as marcas devolve o literal em **300 de 300**.
+
+Na busca `"sobrepreço em contrato de obra pública"` sobre o corpus real, **144 marcas em 20 trechos**, e a
+distribuição delas é a razão de P-3 existir:
+
+| marcado | ocorrências |
+|---|---:|
+| `sobrepreço` | 122 |
+| `Sobrepreço` | 13 |
+| `sobrepreços` | 8 |
+| `Sobrepreços` | 1 |
+
+**Vinte e duas dessas 144 marcas um destaque por substring não teria pego** — plural e maiúscula. O
+destaque por substring não estaria só incompleto: ele estaria mentindo sobre o motivo do resultado, porque
+o que casou foi o radical `sobreprec`, e é ele que a fusão ordenou.
+
+Nesta consulta a cobertura foi de 20 em 20; a mediana de §2.5, sobre 40 consultas, é 75%. As duas coisas
+convivem — a consulta acima tem um termo raro e específico, e é o caso fácil.
+
+Uma decisão de implementação que vale registro: **nenhum HTML é montado em Python.**
+`apresentacao.partes_do_destaque` devolve `(texto, casou)` e o template escapa cada pedaço pelo caminho
+normal do Jinja2. Não há um `|safe` nesta interface. O sentinela do Postgres são STX e ETX — conferido:
+zero ocorrências nos 1.224.449 chunks —, e não `<mark>`, porque um marcador feito de `<` e `>` seria
+escapado junto com o texto e apareceria na tela.
+
+**A invariante 19 entrou em duas metades** — ver a nota em §14. **300 testes** (5 novos).
+
 ### Etapa 3 — O inteiro teor em janela ✅ *19/08/2026*
 
 `busca.secao` ganha `de_char`/`ate_char`, a interface ganha `/acordaos/{id}/ler` e
@@ -607,37 +642,56 @@ tela num problema de disponibilidade.
 
 **307 testes** (7 novos).
 
-### Etapa 2 — O destaque ✅ *19/08/2026*
+### Etapa 4 — Os filtros, a listagem e a espera ✅ *19/08/2026*
 
-`ts_headline` com a `tsquery` da própria perna lexical, sobre o chunk, com `HighlightAll`. A API ganha
-`destaque=1`; a interface liga sempre.
+O formulário de P-6 com o vocabulário de §2.7, o caminho sem consulta de §9 da Fase 2 na tela, o HTMX de
+P-9 nos dois lugares em que ele paga, e `./teiu servir --aferir --url … --html`.
 
-**`HighlightAll` não é detalhe de configuração — é o que torna o destaque compatível com JUR07.** O padrão
-do `ts_headline` devolve **fragmentos** com elisão, e aí o texto na tela deixaria de ser
-`secao.texto[char_inicio:char_fim]`: a âncora apontaria para um recorte que a página não mostra inteira.
-Medido em 300 chunks: com `HighlightAll`, tirar as marcas devolve o literal em **300 de 300**.
+**A medição errou primeiro, e o erro é o achado da etapa.** A primeira versão de `--html` rodava a rodada
+de JSON inteira e depois a de HTML, sobre as mesmas 33 consultas. O resultado foi limpo, consistente e
+errado — **o HTML apareceu mais rápido que o JSON em quatro dos cinco cenários, até 2×**:
 
-Na busca `"sobrepreço em contrato de obra pública"` sobre o corpus real, **144 marcas em 20 trechos**, e a
-distribuição delas é a razão de P-3 existir:
+| cenário | JSON p50 | HTML p50 |
+|---|---:|---:|
+| colegiado num ano | 1,185 s | **0,598 s** |
+| só o VOTO | 0,932 s | **0,437 s** |
 
-| marcado | ocorrências |
-|---|---:|
-| `sobrepreço` | 122 |
-| `Sobrepreço` | 13 |
-| `sobrepreços` | 8 |
-| `Sobrepreços` | 1 |
+Renderizar não pode ser mais barato do que não renderizar. O que a segunda rodada media era o
+`shared_buffers` cheio pelas páginas que a primeira acabara de trazer — o mesmo piso de ruído que a etapa 9
+da Fase 2 mediu ao ver duas execuções idênticas variarem 2,9×. O remédio é o mesmo: **alternar a ordem
+consulta a consulta**, para que os dois modos vejam a mesma mistura de frio e quente. `medir_par_por_http`
+faz isso, e a função sequencial foi **apagada** em vez de mantida ao lado — duas medições parecidas, uma
+confundida, é convite a citar a errada.
 
-**Vinte e duas dessas 144 marcas um destaque por substring não teria pego** — plural e maiúscula. O
-destaque por substring não estaria só incompleto: ele estaria mentindo sobre o motivo do resultado, porque
-o que casou foi o radical `sobreprec`, e é ele que a fusão ordenou.
+**Com a ordem alternada, o número que o critério de pronto nº 5 pede:**
 
-Nesta consulta a cobertura foi de 20 em 20; a mediana de §2.5, sobre 40 consultas, é 75%. As duas coisas
-convivem — a consulta acima tem um termo raro e específico, e é o caso fácil.
+| cenário | JSON p50 | HTML p50 | JSON | HTML |
+|---|---:|---:|---:|---:|
+| sem filtro | 1,300 s | 1,151 s | 46,4 KB | **68,5 KB** |
+| sem filtro · página 5 | 1,297 s | 1,175 s | 44,6 KB | 68,0 KB |
+| colegiado num ano | 0,373 s | 0,358 s | 45,9 KB | 68,3 KB |
+| relator num ano | 0,525 s | 0,507 s | 27,1 KB | 44,6 KB |
+| só o VOTO | 0,278 s | 0,276 s | 45,5 KB | 68,1 KB |
 
-Uma decisão de implementação que vale registro: **nenhum HTML é montado em Python.**
-`apresentacao.partes_do_destaque` devolve `(texto, casou)` e o template escapa cada pedaço pelo caminho
-normal do Jinja2. Não há um `|safe` nesta interface. O sentinela do Postgres são STX e ETX — conferido:
-zero ocorrências nos 1.224.449 chunks —, e não `<mark>`, porque um marcador feito de `<` e `>` seria
-escapado junto com o texto e apareceria na tela.
+**A interface não custa mais que a API — e a afirmação é um limite superior, não um empate medido.** A
+página saiu entre 2 e 149 ms **mais rápida** que o JSON da mesma consulta nos cinco cenários, o que
+continua sendo impossível como fato e informativo como cota: o render mais o `ts_headline` custam menos do
+que esta medição consegue resolver, num p50 cuja própria dispersão é de segundos. O que **é** mensurável é
+o tamanho: a página pesa **68 KB contra 46 KB** de JSON pelos mesmos 20 resultados — 48% mais bytes.
 
-**A invariante 19 entrou em duas metades** — ver a nota em §14. **300 testes** (5 novos).
+**Os números absolutos desta tabela são otimistas, e é preciso dizer.** Ela rodou logo depois da rodada
+confundida, sobre as mesmas consultas, com o banco quente: "sem filtro" dá 1,30 s aqui contra 3,37 s na
+rodada anterior e 3,46 s de p50 em §2.6. **O número honesto para "quanto uma pessoa espera" continua sendo
+o de §2.6** — p50 de 3,46 s, p95 de 7,70 s. O que esta tabela mede é a *diferença* entre os dois modos, e
+para isso ela é a rodada boa.
+
+**Todos os cinco cenários continuam acima do orçamento de 300 ms de P-5**, nas duas portas. A fase não
+conserta isso, e é por isso que P-10 existe: a tela diz o que está fazendo, diz quanto costuma levar, e põe
+o tempo de cada perna no rodapé de toda busca.
+
+**O caminho sem consulta, no corpus real:** Plenário a partir de 2026-01-01 devolve **2.121 acórdãos em
+0,49 s**, com o keyset de §9 no botão "próximos 20". É o único caminho da plataforma cuja paginação é
+estável sobre o corpus inteiro.
+
+**312 testes** (5 novos), mais 2 em `tests/test_latencia.py` — que provam a alternância, porque ela é a
+correção de um erro real e um teste dela não precisa de servidor.

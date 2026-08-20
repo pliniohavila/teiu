@@ -1,0 +1,10 @@
+{% extends "base.html" %}
+{% block titulo %}{{ codigo }} — Teiú{% endblock %}
+
+{% block conteudo %}
+<section class="erro">
+  <h1>{{ titulo }}</h1>
+  <p>{{ detalhe }}</p>
+  <p><a href="/">voltar para a busca</a></p>
+</section>
+{% endblock %}
