@@ -177,6 +177,43 @@ def tem_marca(item: Item) -> bool:
     return item.destaque is not None and MARCA_INICIO in item.destaque
 
 
+# --------------------------------------------------------------- a janela
+
+def partes_da_janela(texto: str, inicio: int, char_inicio: int,
+                     char_fim: int) -> list[tuple[str, bool]]:
+    """A janela do inteiro teor quebrada em `(texto, é_o_trecho)` — P-4.
+
+    Mesma disciplina de `partes_do_destaque`: texto puro e um booleano, o
+    `<mark>` fica no template. Aqui não há analisador nenhum no meio — o recorte
+    é aritmética sobre os offsets que a busca devolveu, e é exata por
+    construção.
+
+    O trecho pode estar parcialmente fora da janela (alguém encolheu a margem, ou
+    pediu um pedaço à mão). Recortar em vez de errar é o que mantém a página
+    funcionando na borda; o que ela **não** pode fazer é marcar o pedaço errado,
+    e por isso o recorte é contra a janela e não contra o comprimento do trecho.
+    """
+    fim = inicio + len(texto)
+    marca_ini = max(inicio, min(char_inicio, fim))
+    marca_fim = max(marca_ini, min(char_fim, fim))
+    antes = texto[:marca_ini - inicio]
+    meio = texto[marca_ini - inicio:marca_fim - inicio]
+    depois = texto[marca_fim - inicio:]
+    return [(parte, marcado) for parte, marcado
+            in ((antes, False), (meio, True), (depois, False)) if parte]
+
+
+def em_caracteres(n: int) -> str:
+    """"2.151.868 caracteres" — o tamanho escrito **antes** do clique (P-4, §7).
+
+    Em caracteres e não em MB porque é o que o banco mede e o que a âncora de
+    JUR07 conta: converter para bytes exigiria supor uma codificação e produzir
+    um número aproximado onde há um exato. O ponto do rótulo é que ninguém peça
+    2,1 milhões de caracteres sem saber que são 2,1 milhões.
+    """
+    return f"{n:,}".replace(",", ".") + " caracteres"
+
+
 # ------------------------------------------------------------ os endereços
 
 # Os parâmetros que a interface reescreve num link, com o valor que o

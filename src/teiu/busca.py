@@ -522,10 +522,53 @@ def acordao(conn, acordao_id: str, versao: str | None = None) -> dict | None:
 
 
 SELECT_SECAO = """
-SELECT s.id, s.secao, s.ordem, s.n_chars, s.texto
+SELECT s.id, s.secao, s.ordem, s.n_chars,
+       substr(s.texto, %(de)s + 1, %(quanto)s)
   FROM acordao_secoes s
  WHERE s.acordao_id = %(id)s AND s.secao = %(secao)s
 """
+
+# Quanto do documento vem de uma vez quando ninguém pede janela. Alto o
+# bastante para que o caso mediano chegue inteiro (§2.2 mediu p50 de 33.051
+# chars para a seção que contém um trecho sorteado) e baixo o bastante para que
+# a cauda não venha junto: o p90 é 189.921 e o máximo é 2.151.868.
+#
+# O corte **não é do banco.** Ler os 2,1 MB da maior seção custa 10 ms, e a
+# janela de 20.000 custa 17 ms — o Postgres é indiferente. Quem paga são a rede
+# e o navegador, e é por eles que este número existe.
+JANELA = 40000
+
+SELECT_UM_CHUNK = """
+SELECT c.id, c.acordao_id, c.secao_id, c.secao, c.sequencia,
+       c.char_inicio, c.char_fim
+  FROM acordao_chunks c
+ WHERE c.id = %(id)s AND c.versao_pipeline = %(versao)s
+"""
+
+
+def posicao_do_chunk(conn, chunk_id: str, versao: str | None = None) -> dict | None:
+    """Onde um trecho está — para centrar a janela de leitura nele (P-4).
+
+    Uma busca por chave primária, e não a lista de chunks da seção: a pior seção
+    do corpus tem 1.639 deles, e carregar 1.639 linhas para ler quatro inteiros
+    de uma seria o mesmo erro de escala que a janela existe para corrigir.
+
+    Devolve `None` quando o trecho não existe **nesta versão de chunking** — um
+    link antigo depois de um `--refazer` cai aqui, e a página tem de dizer que o
+    trecho sumiu em vez de abrir a seção no começo como se nada tivesse
+    acontecido.
+    """
+    versao = versao or chunking.versao()
+    with conn.cursor() as cur:
+        cur.execute(SELECT_UM_CHUNK, {"id": str(chunk_id), "versao": versao})
+        linha = cur.fetchone()
+    if linha is None:
+        return None
+    cid, acordao_id, secao_id, secao_nome, sequencia, ini, fim = linha
+    return {"chunk_id": str(cid), "acordao_id": str(acordao_id),
+            "secao_id": str(secao_id), "secao": secao_nome,
+            "sequencia": sequencia, "char_inicio": ini, "char_fim": fim}
+
 
 SELECT_CHUNKS_DA_SECAO = """
 SELECT c.id, c.sequencia, c.char_inicio, c.char_fim
@@ -535,36 +578,140 @@ SELECT c.id, c.sequencia, c.char_inicio, c.char_fim
 """
 
 
-def secao(conn, acordao_id: str, nome: str, versao: str | None = None) -> dict | None:
-    """O inteiro teor de uma seção, com as fronteiras dos chunks dela.
+def secao(conn, acordao_id: str, nome: str, versao: str | None = None,
+          de_char: int | None = None, ate_char: int | None = None) -> dict | None:
+    """Uma seção, com as fronteiras dos chunks dela — inteira ou em janela (P-4).
 
-    É o que a Fase 3 destaca (§10): ela recebe o texto inteiro e os offsets do
-    trecho que a busca devolveu, e pinta um em cima do outro. Mandar as
-    fronteiras de **todos** os chunks junto custa alguns inteiros e evita a Fase
-    3 ter de perguntar de novo a cada trecho que o usuário abrir.
+    §10 da Fase 2 previu que a Fase 3 receberia o texto inteiro e pintaria os
+    offsets em cima. **A medição derrubou esse desenho**: do ponto de vista de um
+    trecho sorteado — que é o caminho real, alguém clica num resultado —, a
+    seção que o contém tem p50 de 33 KB, p90 de 190 KB e máximo de 2,1 MB, e
+    20,6% dos trechos vivem em seção acima de 100 KB (§2.2). Um em cada cinco
+    cliques baixaria mais de 100 KB.
+
+    Com `de_char`/`ate_char`, a resposta traz a janela pedida e **diz** que é
+    janela; sem eles, traz até `JANELA` chars a partir do início e diz o mesmo
+    quando a seção não coube. A resposta nunca finge estar completa.
+
+    Os offsets são recortados contra `[0, n_chars]` em vez de virarem erro: uma
+    janela pedida além do fim é o botão "mais 20 mil" na última tela, e responder
+    400 ali seria transformar o fim do documento em falha de quem clicou.
+
+    **As fronteiras dos chunks acompanham a janela, e não a seção.** §10 da Fase
+    2 escreveu que mandá-las todas "custa alguns inteiros"; a etapa 3 mediu, e a
+    frase está certa por chunk e errada por seção. A pior seção do corpus tem
+    **1.639 chunks**, e a lista deles pesa **190 KB de JSON contra 41 KB de
+    texto** — a estrutura que descreve o documento passou a ser cinco vezes o
+    pedaço de documento que se pediu. Quando há janela, só vêm os chunks que a
+    cruzam, e `chunks_na_secao` diz quantos existem ao todo. Sem janela, nada
+    muda: todos cruzam.
     """
     versao = versao or chunking.versao()
+    janela_pedida = de_char is not None or ate_char is not None
+
     with conn.cursor() as cur:
-        cur.execute(SELECT_SECAO, {"id": str(acordao_id), "secao": nome})
+        # `n_chars` primeiro, porque é ele que limita a janela — e pedir o texto
+        # antes de saber o tamanho é justamente o que P-4 evita.
+        cur.execute("SELECT id, secao, ordem, n_chars FROM acordao_secoes"
+                    " WHERE acordao_id = %(id)s AND secao = %(secao)s",
+                    {"id": str(acordao_id), "secao": nome})
         linha = cur.fetchone()
         if linha is None:
             return None
-        secao_id, secao_nome, ordem, n_chars, texto = linha
+        secao_id, secao_nome, ordem, n_chars = linha
+
+        inicio = max(0, min(int(de_char or 0), n_chars))
+        fim = n_chars if ate_char is None else max(inicio, min(int(ate_char), n_chars))
+        if not janela_pedida:
+            fim = min(n_chars, inicio + JANELA)
+
+        cur.execute(SELECT_SECAO, {"id": str(acordao_id), "secao": nome,
+                                   "de": inicio, "quanto": fim - inicio})
+        texto = cur.fetchone()[4]
         cur.execute(SELECT_CHUNKS_DA_SECAO,
                     {"secao_id": secao_id, "versao": versao})
         chunks = cur.fetchall()
 
-    return {
+    em_janela = [
+        {"chunk_id": str(cid), "sequencia": seq,
+         "char_inicio": ini, "char_fim": fim_c}
+        for cid, seq, ini, fim_c in chunks
+        # Cruza a janela: começa antes do fim dela e termina depois do começo.
+        # O trecho que só encosta na borda entra — é ele que a tela precisa
+        # marcar quando alguém encolhe a margem até o limite.
+        if ini <= fim and fim_c >= inicio
+    ]
+    dados = {
         "acordao_id": str(acordao_id),
         "secao_id": str(secao_id), "secao": secao_nome, "ordem": ordem,
         "n_chars": n_chars, "texto": texto,
         "versao_chunking": versao,
-        "chunks": [
-            {"chunk_id": str(cid), "sequencia": seq,
-             "char_inicio": ini, "char_fim": fim}
-            for cid, seq, ini, fim in chunks
-        ],
+        "chunks": em_janela,
     }
+    # As quatro chaves da janela só existem quando há janela — sem elas a
+    # resposta é campo a campo a da etapa 10, que é o que §9 do plano promete
+    # como acréscimo compatível.
+    if inicio or fim < n_chars:
+        dados["de_char"] = inicio
+        dados["ate_char"] = fim
+        dados["completa"] = False
+        dados["chunks_na_secao"] = len(chunks)
+    return dados
+
+
+# -------------------------------------------------------- o vocabulário
+
+# Os campos que viram lista na tela, e o motivo de a lista caber: §2.7 mediu
+# `colegiado` com 3 valores, `tribunal` com 1, `secao` com 8, `relator` com 17 e
+# `tipo_processo` com 36. `unidade_tecnica` tem 764 e fica de fora — não é
+# vocabulário, é catálogo, e uma lista de 764 itens não responde nada antes do
+# clique.
+CAMPOS_DO_VOCABULARIO = ("tribunal", "colegiado", "tipo_processo", "relator")
+
+# O maior vocabulário que ainda é lista. Um campo que passar disso volta a ser
+# campo de texto na tela, e é melhor descobrir isso aqui do que na página.
+TETO_DO_VOCABULARIO = 200
+
+
+def vocabulario(conn, versao: str | None = None) -> dict:
+    """Os valores possíveis de cada filtro fechado, com quantos acórdãos cada um.
+
+    A contagem vem junto porque "Plenário (13.434)" responde antes do clique a
+    pergunta que o clique faria — e porque um valor com contagem zero num
+    vocabulário derivado do próprio corpus é sinal de que a derivação quebrou,
+    não de que o valor é raro.
+
+    **Calculado uma vez, na subida.** O corpus está congelado
+    ([D-026](../../docs/DECISOES.md#d-026)), e é só por isso que isto é honesto.
+    Se um dia descongelar, isto vira cache com invalidação — e a decisão fica
+    escrita aqui, em vez de virar um `SELECT DISTINCT` escondido num template.
+    """
+    versao = versao or chunking.versao()
+    saida: dict[str, list] = {}
+    with conn.cursor() as cur:
+        for campo in CAMPOS_DO_VOCABULARIO:
+            cur.execute(
+                f"SELECT {campo}, count(*) FROM acordaos"
+                f" WHERE {campo} IS NOT NULL AND {campo} <> ''"
+                f" GROUP BY 1 ORDER BY 2 DESC LIMIT %s",
+                (TETO_DO_VOCABULARIO + 1,),
+            )
+            valores = cur.fetchall()
+            saida[campo] = [{"valor": v, "acordaos": n}
+                            for v, n in valores[:TETO_DO_VOCABULARIO]]
+            saida[f"{campo}_truncado"] = len(valores) > TETO_DO_VOCABULARIO
+        # `secao` mora no chunk e não no acórdão — é o único dos sete filtros
+        # que é assim desde a Fase 1, e a contagem dele é de trechos, não de
+        # acórdãos. Misturar as duas contagens numa coluna só faria "8.421" e
+        # "8.421" quererem dizer coisas diferentes na mesma tela.
+        cur.execute(
+            "SELECT secao, count(*) FROM acordao_chunks"
+            " WHERE versao_pipeline = %s GROUP BY 1 ORDER BY 2 DESC",
+            (versao,),
+        )
+        saida["secao"] = [{"valor": v, "trechos": n} for v, n in cur.fetchall()]
+        saida["secao_truncado"] = False
+    return saida
 
 
 # ------------------------------------------------------------------- a saúde

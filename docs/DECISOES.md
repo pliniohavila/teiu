@@ -1343,8 +1343,8 @@ Ambos foram medidos aqui antes de escolher:
 | | dump `-Fc` | cópia do volume `teiu_pgdata` |
 |---|---:|---:|
 | Tamanho a transferir | **2,89 GB** | 11,5 GB crus (tar.gz não medido) |
-| Gerar | 7 min 15 s, **com o banco no ar** | exige `docker compose stop` |
-| Restaurar | reconstrói os índices (~3 min o HNSW) | nada a reconstruir |
+| Gerar | **5 min 46 s a 7 min 15 s**, com o banco no ar | exige `docker compose stop` |
+| Restaurar | **12 min 51 s** — reconstrói os índices | nada a reconstruir |
 | Exige mesma versão maior, arquitetura e imagem | não | **sim, nas três** |
 
 O banco tem 9.570 MB, dos quais ~2,1 GB são índice — 1.408 MB só do HNSW de `chunk_embeddings_384`. O dump
@@ -1379,6 +1379,13 @@ que estes dois fazem é operação de contêiner, não de corpus.
 banco, três paridades e 4× de transferência. *`pg_dump` em SQL puro*: maior e sem `pg_restore -l` para
 conferir o archive. *Escolher o dump mais recente quando há vários na pasta*: restaurar o arquivo errado é
 caro de descobrir, então vários candidatos viram pergunta e não heurística.
+
+**Verificação.** O caminho inteiro rodou, e não só os scripts: o dump de 2.894.326.885 bytes foi restaurado
+num banco de rascunho no mesmo contêiner, em 12 min 51 s. As contagens saem idênticas às do original —
+102.303 acórdãos, 1.224.449 chunks, 1.195.698 vetores, 1.235.169 lexemas, um índice HNSW —, o banco
+restaurado ocupa 9.357 MB contra 9.571 MB do original (a diferença é inchaço que o restore não reproduz), as
+**19 invariantes** de `./teiu verificar` passam sobre ele e a busca híbrida responde com as duas pernas. O
+rascunho foi apagado depois.
 
 **Consequência.** Mudar o corpus de máquina custa um arquivo de 2,89 GB e dois comandos, sem GPU e sem
 reembeddar. O que continua tendo de bater do outro lado é o **modelo**: os vetores são de

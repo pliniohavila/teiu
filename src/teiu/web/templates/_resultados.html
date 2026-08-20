@@ -72,6 +72,8 @@
         <span class="sem-marca">nenhum termo seu casa neste trecho</span>
       {% endif %}
       <span class="offsets">chars {{ item.char_inicio }}–{{ item.char_fim }} da seção</span>
+      <a href="/acordaos/{{ ref.acordao_id }}/ler/{{ item.secao }}?chunk={{ item.chunk_id }}">
+        ler no acórdão</a>
       {% set url = ap.link_permanente(ref) %}
       {% if url %}
         <a href="{{ url }}" rel="noopener noreferrer" target="_blank">processo no TCU</a>

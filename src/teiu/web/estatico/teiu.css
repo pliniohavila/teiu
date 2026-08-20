@@ -180,3 +180,48 @@ mark {
   font-size: .75rem; color: var(--tinta-fraca);
 }
 .rodape .aviso-inline { color: var(--erro); }
+
+/* ------------------------------------------------- as páginas de leitura */
+
+.documento h1 { font-size: 1.5rem; margin: .25rem 0 .5rem; letter-spacing: -.01em; }
+.documento h2 { font-size: 1rem; margin: 1.75rem 0 .5rem; }
+.documento .meta { margin-bottom: .75rem; }
+.documento .volta { font-size: .8125rem; margin: 0 0 .5rem; }
+.documento .permalink { font-size: .875rem; margin: .5rem 0 0; }
+.documento .permalink.sem-link { color: var(--tinta-fraca); font-style: italic; }
+
+.sumario p, .explica { color: var(--tinta-fraca); font-size: .875rem; }
+.explica { margin: 0 0 .75rem; }
+
+.lista-secoes { list-style: none; margin: 0; padding: 0; }
+.lista-secoes li {
+  display: flex; gap: .75rem; align-items: baseline; flex-wrap: wrap;
+  padding: .5rem 0; border-bottom: 1px solid var(--linha);
+}
+.lista-secoes .tam { color: var(--tinta-fraca); font-size: .75rem; }
+
+.janela {
+  font-size: .8125rem; color: var(--tinta-fraca);
+  background: var(--papel); border: 1px solid var(--linha);
+  border-radius: 6px; padding: .5rem .75rem; margin: 1rem 0;
+}
+
+/* `pre-wrap` porque a limpeza da Fase 1 preserva os parágrafos como quebras de
+   linha, e transformá-las em espaço aqui apagaria a estrutura do documento. */
+.inteiro-teor {
+  font-family: Charter, Georgia, "Times New Roman", serif;
+  font-size: 1.0625rem; line-height: 1.7;
+  white-space: pre-wrap;
+  overflow-wrap: break-word;
+  background: var(--papel);
+  border: 1px solid var(--linha); border-radius: 8px;
+  padding: 1.25rem;
+}
+mark.alvo { background: var(--marca); box-shadow: 0 0 0 .25rem var(--marca); }
+
+.ampliar { display: flex; gap: .75rem; flex-wrap: wrap; margin: 1rem 0; }
+.ampliar a {
+  font-size: .8125rem; text-decoration: none;
+  border: 1px solid var(--linha); border-radius: 6px;
+  background: var(--papel); padding: .5rem .75rem;
+}

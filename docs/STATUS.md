@@ -675,6 +675,12 @@ plano de desenvolvimento ganhou caixas de progresso por fase.
   invertida — os dois cenários apontados como piores casos são os **melhores** da requisição inteira, porque
   o filtro encolhe a perna lexical mais do que cobra da vetorial. As outras duas se confirmaram: a coluna
   fria está no relatório, e a API não expõe `--estrategia` nem `--iterative-scan`.
+- **O banco se muda de máquina por dump** ([D-038](DECISOES.md)), fora da numeração de etapas:
+  `scripts/exportar-banco.sh` e `scripts/importar-banco.sh`. 2,89 GB de arquivo contra 9.570 MB de banco e
+  11,5 GB de volume, export com o banco no ar (5–7 min) e import em 12 min 51 s, verificado num banco de
+  rascunho — contagens idênticas, as 19 invariantes passando e a busca híbrida respondendo. **Nenhum
+  reembedding é necessário do outro lado**, e nem GPU: a placa só serviu para embeddar o corpus, e o que
+  roda em consulta é o embedding da pergunta, 23 ms, com queda automática para CPU.
 - **A próxima é a Fase 3 — interface web** ([plano-desenvolvimento.md](plano-desenvolvimento.md)), e ela
   **está bloqueada pela decisão de LGPD** de §17 do plano da fase: é a primeira fase que expõe a busca sobre
   campos com nome de pessoa a quem não é o desenvolvedor. Ela monta sobre os endpoints que a etapa 10

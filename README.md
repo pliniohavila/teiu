@@ -147,8 +147,13 @@ docker compose up -d
 ```
 
 São **2,89 GB** de dump contra 9.570 MB de banco, porque o dump carrega o dado e não os ~2,1 GB de índice —
-o `CREATE INDEX` do HNSW é reconstruído na importação, e é ele a parte longa dela (~3 min). O import confere
-o `sha256`, exige pgvector 0.8+, e **recusa** banco de destino com tabelas, a não ser que se peça `--limpar`.
+reconstruídos na importação, que por isso é a metade lenta: **12 min 51 s** medidos aqui, contra 5 a 7 min do
+export. O import confere o `sha256`, exige pgvector 0.8+, e **recusa** banco de destino com tabelas, a não ser
+que se peça `--limpar`.
+
+O caminho inteiro foi verificado num banco de rascunho no mesmo contêiner: as contagens saem idênticas
+(102.303 acórdãos, 1.224.449 chunks, 1.195.698 vetores, 1.235.169 lexemas, 1 índice HNSW), as **19
+invariantes** de `./teiu verificar` passam e a busca híbrida responde com as duas pernas.
 
 Três coisas precisam bater do outro lado, e nenhuma delas é a GPU:
 

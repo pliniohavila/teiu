@@ -6,9 +6,10 @@
 #   ./scripts/importar-banco.sh ARQ --banco teiu_rascunho
 #
 # O dump traz o dado; os índices são **reconstruídos aqui**, e é por isso que a
-# importação demora mais que a exportação. O caro é o HNSW da perna vetorial:
-# ~3 min para 1,19 milhão de vetores, com a memória de manutenção elevada — os
-# mesmos 2 GB que `./teiu indexar` usa. Ver D-038.
+# importação demora mais que a exportação: medida nesta máquina, **12 min 51 s**
+# contra os 5 a 7 min do export. O caro é o índice — o HNSW da perna vetorial em
+# primeiro lugar —, com a memória de manutenção elevada aos mesmos 2 GB que
+# `./teiu indexar` usa. Ver D-038.
 #
 # A restauração é **serial de propósito**. `pg_restore -j N` construiria vários
 # índices ao mesmo tempo, cada um querendo o `maintenance_work_mem` inteiro em

@@ -364,6 +364,7 @@ o HTML do destaque é montado a partir do que o `ts_headline` devolveu. É onde 
 | `GET /acordaos/{id}/ler` | metadados do acórdão e a lista de seções |
 | `GET /acordaos/{id}/ler/{secao}` | a janela do inteiro teor, com o trecho marcado |
 | `GET /estatico/*` | a folha de estilo e o HTMX |
+| `GET /vocabulario` | JSON: os valores de cada filtro fechado (§9) |
 | `GET /robots.txt` | `Disallow: /` (P-8) |
 
 As rotas de JSON não mudam de endereço. `/acordaos/{id}` continua devolvendo JSON e
@@ -400,8 +401,8 @@ O que a página mostra:
 * a âncora completa no cabeçalho, com o link permanente do TCU (ou a ausência dele, P-7);
 * onde a janela está dentro da seção: "chars 122.400 a 134.400 de 743.027";
 * o trecho marcado, e a posição dele na lista de chunks da seção;
-* navegação para o chunk anterior e o próximo da mesma seção — que já vêm de graça, porque
-  `busca.secao` devolve as fronteiras de todos os chunks desde a etapa 10;
+* navegação para o chunk anterior e o próximo da mesma seção, pelas fronteiras que `busca.secao`
+  devolve — **as da janela, não as da seção**: ver o achado da etapa 3 em §15, que corrigiu esta linha;
 * o pedido explícito da seção inteira, **com o tamanho escrito antes do clique**.
 
 ---
@@ -559,6 +560,52 @@ outra vez, agora com FastAPI, Jinja2 e socket dentro da conta: eles não mudam a
 já era esperado desde a etapa 10 da Fase 2 (13 ms de framework).
 
 **295 testes** (14 novos).
+
+### Etapa 3 — O inteiro teor em janela ✅ *19/08/2026*
+
+`busca.secao` ganha `de_char`/`ate_char`, a interface ganha `/acordaos/{id}/ler` e
+`/acordaos/{id}/ler/{secao}`, e a API ganha `/vocabulario`.
+
+**O pior caso do corpus, medido pelas duas portas** — a seção de 2.151.868 caracteres com 1.639 trechos,
+abrindo no último deles:
+
+| | resposta |
+|---|---:|
+| a janela em torno do trecho | **9.542 B** |
+| a mesma seção inteira, a pedido explícito | 2.217.723 B |
+
+**232 vezes.** É o número de P-4, e ele é sobre a rede e o navegador: o Postgres entrega os 2,1 MB em 66 ms
+e não se importa (§2.2).
+
+**A etapa achou um segundo caso do mesmo erro, e este §10 da Fase 2 tinha escrito ao contrário.** Aquele §10
+diz que mandar as fronteiras de todos os chunks junto "custa alguns inteiros". A frase está certa por chunk
+e **errada por seção**: nesta, os 1.639 chunks pesavam **190 KB de JSON contra 41 KB de texto** — a estrutura
+que descreve o documento virou cinco vezes o pedaço de documento que se pediu. Com a lista podada para a
+janela, a mesma requisição sem parâmetro nenhum:
+
+| | resposta |
+|---|---:|
+| antes da poda | 220.097 B |
+| depois | **45.947 B** |
+
+É o mesmo modo de falha que a etapa 8 da Fase 2 encontrou no `k` do RRF e a 9 no `iterative_scan`: uma
+escolha certa no eixo em que foi medida, e nunca medida no eixo em que passou a doer.
+
+**A recusa que a etapa acrescentou sem estar no plano.** `?chunk=` de um trecho que é de outra seção ou de
+outro acórdão devolve **404**, e não a seção pedida aberta no começo. Abrir a página plausível esconderia o
+erro — e uma página plausível com a âncora errada é o pior resultado que esta interface pode produzir. Pelo
+mesmo motivo, centrar a janela passou a ser uma busca por chave primária (`busca.posicao_do_chunk`) em vez
+de uma varredura da lista de chunks: 1.639 linhas para ler quatro inteiros seria o erro de escala que a
+janela existe para corrigir.
+
+**O vocabulário de P-6 confirma §2.7 no corpus servido** — TCU (102.303), 3 colegiados, 17 relatores, 36
+tipos de processo, 8 seções, nenhum truncado. Custa **2,69 s** na primeira chamada e **1,7 ms** nas
+seguintes: calculado uma vez e reusado, o que só é honesto porque o corpus está congelado
+([D-026](DECISOES.md)). Preguiçoso e não na subida, pela mesma razão do modelo ausente na etapa 10 da Fase
+2 — uma API que se recusa a existir porque a contagem de colegiados falhou transformaria um problema de
+tela num problema de disponibilidade.
+
+**307 testes** (7 novos).
 
 ### Etapa 2 — O destaque ✅ *19/08/2026*
 

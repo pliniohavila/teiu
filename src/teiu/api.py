@@ -217,6 +217,20 @@ class Estado:
         self.embeddador = embeddador
         self.erro_do_modelo: str | None = None
         self.conectar = conectar or db.conectar
+        self._vocabulario: dict | None = None
+
+    def vocabulario(self) -> dict:
+        """Os valores dos filtros fechados, calculados na primeira vez e reusados.
+
+        Preguiçoso e não na subida: `criar()` roda em teste sem banco de pé, e
+        uma API que se recusa a existir porque a contagem de colegiados não pôde
+        ser feita transformaria um problema de tela num problema de
+        disponibilidade — a mesma disciplina do modelo ausente, logo acima.
+        """
+        if self._vocabulario is None:
+            with self.conectar() as conn:
+                self._vocabulario = mod_busca.vocabulario(conn, self.versao)
+        return self._vocabulario
 
     def carregar_modelo(self) -> None:
         """Carrega os pesos, e guarda o motivo quando não dá.
@@ -353,11 +367,33 @@ def criar(estado: Estado | None = None, carregar_modelo: bool = True,
             raise HTTPException(404, f"acórdão {acordao_id} não encontrado")
         return acordao_json(dados)
 
+    @app.get("/vocabulario")
+    def vocabulario() -> dict:
+        """Os valores possíveis de cada filtro fechado — §9 da Fase 3, P-6.
+
+        A interface é o primeiro consumidor, e não o único: quem escreve um
+        cliente da API precisa dos mesmos valores para não mandar `colegiado=
+        Plenario` sem acento e receber zero resultados sem saber por quê.
+        """
+        return estado.vocabulario()
+
     @app.get("/acordaos/{acordao_id}/secoes/{secao}")
-    def uma_secao(acordao_id: str, secao: str) -> dict:
+    def uma_secao(acordao_id: str, secao: str,
+                  de_char: int | None = None,
+                  ate_char: int | None = None) -> dict:
+        """O inteiro teor, ou a janela de P-4.
+
+        Sem `de_char`/`ate_char` o comportamento é o da etapa 10 **até
+        `busca.JANELA` caracteres** — e passando disso a resposta traz a janela e
+        declara `completa: false`. Não é quebra de contrato silenciosa: é o
+        contrário dela. A alternativa era continuar devolvendo os 2,1 MB da pior
+        seção do corpus para quem pediu "a seção", e §2.2 mostra que esse caso
+        não é hipotético.
+        """
         try:
             dados = em_conexao(lambda conn: mod_busca.secao(
-                conn, acordao_id, secao, versao=estado.versao))
+                conn, acordao_id, secao, versao=estado.versao,
+                de_char=de_char, ate_char=ate_char))
         except Exception as exc:                  # noqa: BLE001
             raise HTTPException(400, f"id inválido: {exc}") from exc
         if dados is None:

@@ -341,6 +341,116 @@ def test_a_interface_nao_e_indexavel(cliente):
     assert 'name="robots" content="noindex' in cliente.get("/").text
 
 
+# ------------------------------------ o inteiro teor em janela (etapa 3)
+
+def test_a_janela_marca_o_trecho_e_recorta_nas_bordas():
+    """P-4, a metade pura: o recorte é aritmética sobre os offsets.
+
+    A borda importa porque ela existe em uso: encolher a margem até o limite, ou
+    pedir um pedaço à mão, põe o trecho parcialmente fora da janela. Recortar
+    mantém a página funcionando; marcar o pedaço errado seria pior que não
+    marcar nada, porque uma âncora errada aponta para um lugar que existe.
+    """
+    assert ap.partes_da_janela("abcdefghij", 100, 103, 106) == [
+        ("abc", False), ("def", True), ("ghij", False)]
+    assert ap.partes_da_janela("abcdefghij", 100, 90, 105) == [
+        ("abcde", True), ("fghij", False)], "trecho começando antes da janela"
+    assert ap.partes_da_janela("abcdefghij", 100, 108, 130) == [
+        ("abcdefgh", False), ("ij", True)], "trecho terminando depois"
+    assert "".join(t for t, _ in ap.partes_da_janela("abcdefghij", 100, 103, 106)
+                   ) == "abcdefghij", "a janela inteira aparece"
+
+
+def test_o_tamanho_e_dito_em_caracteres_e_nao_estimado_em_bytes():
+    """§7: converter para MB exigiria supor uma codificação e produzir um número
+    aproximado onde o banco tem um exato."""
+    assert ap.em_caracteres(2151868) == "2.151.868 caracteres"
+
+
+def test_a_janela_encolhe_o_texto_e_a_lista_de_chunks(conn):
+    """A etapa 3 mediu que §10 da Fase 2 errou por seção o que acertou por
+    chunk: a pior do corpus tem 1.639 trechos, e a lista deles pesava 190 KB
+    contra 41 KB de texto."""
+    from teiu import busca
+    from test_busca import _acordao
+    acordao_id, chunks = _acordao(
+        conn, "J", colegiado="Plenário Teste", data=date(2098, 6, 1),
+        textos=[f"parte {i} do relatorio " + "x" * 200 for i in range(12)])
+
+    inteira = busca.secao(conn, acordao_id, "VOTO", versao=VERSAO)
+    assert inteira["texto"] and len(inteira["chunks"]) == 12
+    assert "de_char" not in inteira, (
+        "sem janela, a resposta é campo a campo a da etapa 10")
+
+    janela = busca.secao(conn, acordao_id, "VOTO", versao=VERSAO,
+                         de_char=0, ate_char=400)
+    assert janela["texto"] == inteira["texto"][:400]
+    assert janela["n_chars"] == inteira["n_chars"]
+    assert janela["completa"] is False
+    assert janela["chunks_na_secao"] == 12
+    assert 0 < len(janela["chunks"]) < 12, "a lista acompanha a janela"
+    assert all(c["char_inicio"] <= 400 for c in janela["chunks"])
+
+
+def test_a_janela_fora_dos_limites_e_recortada_e_nao_erro(conn):
+    """Pedir além do fim é o botão "mais 20 mil" na última tela. Responder 400
+    ali transformaria o fim do documento em falha de quem clicou."""
+    from teiu import busca
+    from test_busca import _acordao
+    acordao_id, _ = _acordao(conn, "K", colegiado="Plenário Teste",
+                             data=date(2098, 6, 1), textos=["curto"])
+    fora = busca.secao(conn, acordao_id, "VOTO", versao=VERSAO,
+                       de_char=99999, ate_char=999999)
+    assert fora is not None and fora["texto"] == ""
+    assert fora["de_char"] == fora["ate_char"] == fora["n_chars"]
+
+
+def test_a_leitura_centra_no_trecho_e_recusa_trecho_de_outro_lugar(cliente, conn):
+    """O caminho da lista de resultados até o documento, e a recusa que o
+    protege: um trecho de outra seção abriria uma página plausível com a âncora
+    errada, que é o pior resultado que esta interface pode produzir."""
+    from test_busca import _acordao
+    acordao_id, chunks = _acordao(
+        conn, "L", colegiado="Plenário Teste", data=date(2098, 6, 1),
+        textos=["primeiro trecho sobre sobrepreco",
+                "segundo trecho sobre outra coisa"])
+    alvo = str(chunks[1])
+    html = cliente.get(f"/acordaos/{acordao_id}/ler/VOTO",
+                       params={"chunk": alvo}).text
+    assert '<mark class="alvo">segundo trecho sobre outra coisa</mark>' in html
+
+    outro, _ = _acordao(conn, "M", colegiado="Plenário Teste",
+                        data=date(2098, 6, 1), textos=["de outro acórdão"])
+    resposta = cliente.get(f"/acordaos/{outro}/ler/VOTO", params={"chunk": alvo})
+    assert resposta.status_code == 404
+
+
+def test_a_pagina_do_acordao_declara_o_tamanho_antes_do_clique(cliente, conn):
+    """P-4 um passo antes: quem vai clicar em "Relatório" merece saber que ele
+    tem 743 mil caracteres antes de clicar."""
+    from test_busca import _acordao
+    acordao_id, _ = _acordao(conn, "N", colegiado="Plenário Teste",
+                             data=date(2098, 6, 1), textos=["um texto qualquer"])
+    html = cliente.get(f"/acordaos/{acordao_id}/ler").text
+    assert "caracteres" in html
+    assert f"/acordaos/{acordao_id}/ler/VOTO" in html
+
+
+def test_o_vocabulario_vem_do_corpus_e_e_calculado_uma_vez(cliente, conn):
+    """P-6: um valor novo no corpus aparece sem editar código. Uma lista escrita
+    à mão passaria a mentir no dia em que o recorte mudasse — e mentiria em
+    silêncio, porque filtro por valor inexistente devolve zero, não erro."""
+    _corpus(conn)
+    dados = cliente.get("/vocabulario").json()
+    colegiados = {v["valor"] for v in dados["colegiado"]}
+    assert {"Plenário Teste", "Camara Teste"} <= colegiados
+    assert all("acordaos" in v for v in dados["colegiado"])
+    assert dados["colegiado_truncado"] is False
+    # `secao` conta trechos e não acórdãos: misturar as duas contagens numa
+    # coluna faria o mesmo número querer dizer coisas diferentes na tela.
+    assert all("trechos" in v for v in dados["secao"])
+
+
 def test_a_ausencia_aparece_na_tela_e_nao_so_no_modulo(cliente, conn):
     """O caminho inteiro de P-7: banco sem `url_processo` → nada de `href`."""
     from test_busca import _acordao

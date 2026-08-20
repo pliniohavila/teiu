@@ -1,0 +1,61 @@
+{% extends "base.html" %}
+{% block titulo %}{{ ap.nome_da_secao(dados.secao) }} — {{ ap.rotulo(acordao) }} — Teiú{% endblock %}
+
+{% block conteudo %}
+{% set base = "/acordaos/" ~ dados.acordao_id ~ "/ler/" ~ dados.secao %}
+{% set completa = dados.get('completa', True) %}
+
+<article class="documento">
+  <p class="volta"><a href="/acordaos/{{ dados.acordao_id }}/ler">{{ ap.rotulo(acordao) }}</a></p>
+  <h1>{{ ap.nome_da_secao(dados.secao) }}</h1>
+
+  <div class="meta">
+    {% if acordao.colegiado %}<span>{{ acordao.colegiado }}</span>{% endif %}
+    {% if acordao.relator %}<span>Rel. {{ acordao.relator }}</span>{% endif %}
+    {% if acordao.data_sessao %}<span>sessão de {{ ap.data_br(acordao.data_sessao) }}</span>{% endif %}
+    {% set url = ap.link_permanente(acordao) %}
+    {% if url %}<span><a href="{{ url }}" rel="noopener noreferrer" target="_blank">processo no TCU</a></span>
+    {% else %}<span class="sem-link">sem link permanente</span>{% endif %}
+  </div>
+
+  {#
+    Onde a janela está dentro da seção. É o que impede a leitura de parecer o
+    documento inteiro quando não é — e §2.2 diz que em um caso de cada cinco ela
+    não é nem perto.
+  #}
+  <p class="janela">
+    {% if completa %}
+      A seção inteira — {{ ap.em_caracteres(dados.n_chars) }}.
+    {% else %}
+      Caracteres <strong>{{ '{:,}'.format(inicio).replace(',', '.') }}</strong> a
+      <strong>{{ '{:,}'.format(fim).replace(',', '.') }}</strong>
+      de {{ ap.em_caracteres(dados.n_chars) }}.
+    {% endif %}
+    {% if alvo %}
+      O trecho da busca é o {{ alvo.sequencia + 1 }}º desta seção, em
+      {{ alvo.char_inicio }}–{{ alvo.char_fim }}.
+    {% endif %}
+  </p>
+
+  <div class="inteiro-teor">{% if alvo %}{% for texto, e_o_trecho in ap.partes_da_janela(dados.texto, inicio, alvo.char_inicio, alvo.char_fim) %}{% if e_o_trecho %}<mark class="alvo">{{ texto }}</mark>{% else %}{{ texto }}{% endif %}{% endfor %}{% else %}{{ dados.texto }}{% endif %}</div>
+
+  {% if not completa %}
+  <nav class="ampliar">
+    {% if inicio > 0 %}
+      <a href="{{ base }}?de_char={{ [inicio - 20000, 0]|max }}&amp;ate_char={{ fim }}{% if chunk %}&amp;chunk={{ chunk }}{% endif %}">
+        ← mais 20 mil antes</a>
+    {% endif %}
+    {% if fim < dados.n_chars %}
+      <a href="{{ base }}?de_char={{ inicio }}&amp;ate_char={{ fim + 20000 }}{% if chunk %}&amp;chunk={{ chunk }}{% endif %}">
+        mais 20 mil depois →</a>
+    {% endif %}
+    {#
+      O tamanho vem escrito no próprio botão. É a frase de P-4: ninguém pede
+      2,1 milhões de caracteres sem saber que são 2,1 milhões.
+    #}
+    <a class="tudo" href="{{ base }}?tudo=1{% if chunk %}&amp;chunk={{ chunk }}{% endif %}">
+      ler a seção inteira — {{ ap.em_caracteres(dados.n_chars) }}</a>
+  </nav>
+  {% endif %}
+</article>
+{% endblock %}

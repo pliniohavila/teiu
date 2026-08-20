@@ -1,0 +1,58 @@
+{% extends "base.html" %}
+{% set ref = dados.acordao %}
+{% block titulo %}{{ ap.rotulo(ref) }} — Teiú{% endblock %}
+
+{% block conteudo %}
+<article class="documento">
+  <h1>{{ ap.rotulo(ref) }}</h1>
+
+  <div class="meta">
+    {% if ref.colegiado %}<span>{{ ref.colegiado }}</span>{% endif %}
+    {% if ref.relator %}<span>Rel. {{ ref.relator }}</span>{% endif %}
+    {% if ref.data_sessao %}<span>sessão de {{ ap.data_br(ref.data_sessao) }}</span>{% endif %}
+    {% if ref.processo %}<span>Processo {{ ref.processo }}</span>{% endif %}
+    {% if ref.tipo_processo %}<span>{{ ref.tipo_processo }}</span>{% endif %}
+    {% if dados.unidade_tecnica %}<span>{{ dados.unidade_tecnica }}</span>{% endif %}
+  </div>
+
+  {% for falta in ap.ausencias(ref) %}
+    <p class="ausencia">{{ falta }}</p>
+  {% endfor %}
+
+  {% set url = ap.link_permanente(ref) %}
+  {% if url %}
+    <p class="permalink"><a href="{{ url }}" rel="noopener noreferrer" target="_blank">
+      ver o processo no TCU</a></p>
+  {% else %}
+    <p class="permalink sem-link">este acórdão não tem link permanente no dado do TCU</p>
+  {% endif %}
+
+  {% if dados.sumario %}
+    {#
+      Sete em cada dez acórdãos não têm sumário (§2.3), então ele é bônus e não
+      estrutura: a página não reserva espaço nem escreve "sem sumário" — a
+      ausência do campo mais comum não é informação.
+    #}
+    <section class="sumario">
+      <h2>Sumário</h2>
+      <p>{{ dados.sumario }}</p>
+    </section>
+  {% endif %}
+
+  <section class="secoes">
+    <h2>Seções</h2>
+    <p class="explica">O tamanho está aqui porque um clique pode custar caro: a maior seção
+      deste corpus tem 2.151.868 caracteres, e a leitura abre em janela.</p>
+    <ul class="lista-secoes">
+    {% for s in dados.secoes %}
+      <li>
+        <a href="/acordaos/{{ dados.acordao.acordao_id }}/ler/{{ s.secao }}">
+          {{ ap.nome_da_secao(s.secao) }}</a>
+        <span class="tam">{{ ap.em_caracteres(s.n_chars) }}</span>
+        <span class="tam">{{ s.chunks }} trecho{{ '' if s.chunks == 1 else 's' }}</span>
+      </li>
+    {% endfor %}
+    </ul>
+  </section>
+</article>
+{% endblock %}
