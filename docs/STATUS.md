@@ -4,10 +4,63 @@
 > Detalhe de fase concluída vive no plano da fase, não aqui.
 > Histórico de levas anteriores a "Onde parou": `git log`, [DECISOES.md](DECISOES.md).
 
-**Última atualização:** 2026-08-19 20:35
-**Commit:** 608331c — Fase 2 etapa 10: a API, a paginação de P-10 e o número da entrega
+**Última atualização:** 2026-08-19 22:25
+**Commit:** 53ce0c0 — Fase 3 etapa 5: a fase fecha
 
 ## Onde parou
+
+**A Fase 3 está fechada: existe interface, e ela não pede que ninguém fale HTTP.** `./teiu servir` sobe a
+tela em `/` e a API nas rotas de sempre, no mesmo processo. Pacote
+[`src/teiu/web/`](../src/teiu/web/) — `parametros` (a query string, uma leitura só),
+`apresentacao` (as decisões de tela, puras), `paginas` (as rotas HTML), `templates/` e `estatico/`.
+Plano em [plano-fase-3.md](plano-fase-3.md), decisão em [D-039](DECISOES.md), números em
+[§15 do plano da fase](plano-fase-3.md).
+
+**Três medições escritas antes de decidir mudaram o plano, e uma delas derrubou um desenho da Fase 2.**
+
+| | o que se media | o que mudou |
+|---|---|---|
+| o inteiro teor | a seção que contém um **trecho sorteado**: p50 33 KB, p90 **190 KB**, máx **2,1 MB**; 20,6% acima de 100 KB | §10 da Fase 2 previa "recebe o texto inteiro e pinta o offset em cima". Não sobrevive: virou **janela** (P-4) |
+| o agrupamento | 40 buscas reais: **16 acórdãos distintos em 20 itens**, de mediana | P-6 da Fase 2 adiou para "a apresentação". A apresentação **não agrupa** — marca a repetição (P-5) |
+| a espera | **p50 3,46 s, p95 7,70 s, máx 21,88 s** sobre enunciados do gabarito | pior que os 2,80 s da etapa 10. É o risco nº 1 da fase, e não é de interface |
+
+**A janela do inteiro teor, medida no pior caso do corpus** — a seção de 2.151.868 caracteres com 1.639
+trechos: **9.542 B contra 2.217.723 B**. Duzentas e trinta e duas vezes. E o corte não é do banco, que
+entrega os 2,1 MB em 66 ms: é da rede e do navegador.
+
+**A mesma etapa achou um segundo caso do mesmo erro, e a Fase 2 o tinha escrito ao contrário.** "Mandar as
+fronteiras de todos os chunks custa alguns inteiros" está certo por chunk e **errado por seção**: naquela,
+os 1.639 pesavam **190 KB de JSON contra 41 KB de texto**. Podada para a janela, a requisição caiu de
+220.097 B para 45.947 B. É o modo de falha que a Fase 2 já encontrara duas vezes — o `k` do RRF na etapa 8,
+o `iterative_scan` na 9: escolha certa no eixo em que foi medida, nunca medida no eixo em que passou a doer.
+
+**O destaque sai do mesmo analisador que casou**, e a razão está numa contagem. Na busca "sobrepreço em
+contrato de obra pública", as 144 marcas de uma página são 122 `sobrepreço`, 13 `Sobrepreço`, 8
+`sobrepreços` e 1 `Sobrepreços`: **22 delas um destaque por substring não pegaria.** O que casou foi o
+radical, e é ele que a fusão ordenou. `HighlightAll` não é detalhe de configuração — sem ele o
+`ts_headline` devolve fragmentos com elisão e o texto na tela deixa de ser
+`secao.texto[char_inicio:char_fim]`. Conferido em 300 chunks: 300 voltam ao literal.
+
+**A medição da etapa 4 errou primeiro, e o erro é o achado dela.** Rodando a rodada de JSON inteira e
+depois a de HTML sobre as mesmas consultas, **o HTML apareceu mais rápido que o JSON em quatro dos cinco
+cenários, até 2×**. Renderizar não pode ser mais barato do que não renderizar: a segunda rodada media o
+`shared_buffers` cheio pela primeira. Mesmo piso de ruído da etapa 9 da Fase 2, mesmo remédio — **alternar
+a ordem consulta a consulta**. A função sequencial foi **apagada**, não mantida ao lado. Com a ordem
+alternada, a página sai entre 2 e 149 ms mais rápida que o JSON da mesma consulta: impossível como fato,
+útil como cota — o render mais o `ts_headline` custam menos do que a medição resolve. O que **é**
+mensurável é o tamanho: **68 KB contra 46 KB** pelos mesmos 20 resultados.
+
+**Os 315 testes passam** (34 novos) e as **19 invariantes** também — a nova confere que o destaque não
+altera o texto: amostra de 2.000 chunks em 1,41 s, zero divergências, e **200 de 200 acusadas** se
+`HighlightAll` virar `MaxFragments`, que é a prova de que a checagem não é vazia.
+
+**O que a fase não faz.** Não conserta a perna lexical, que continua com 78% da latência desde
+[D-037](DECISOES.md) — o que ela faz é **declarar** a espera: a tela diz o que está fazendo, diz quanto
+costuma levar, e põe o tempo de cada perna no rodapé de toda busca. Não expõe nada: nasce em `127.0.0.1`,
+serve `robots.txt` com `Disallow: /`, e é a decisão de **LGPD** que libera o `--host`. E não tem etapa de
+build — sem npm, sem bundler; o HTMX está vendorizado e nada depende dele.
+
+## Onde parou (leva anterior, 2026-08-19 20:35)
 
 **Etapa 10 da Fase 2 concluída — a busca é servida por HTTP, e a fase tem número de entrega.** Módulos
 [`busca.py`](../src/teiu/busca.py) (a híbrida servível), [`api.py`](../src/teiu/api.py) (os quatro endpoints
@@ -681,17 +734,36 @@ plano de desenvolvimento ganhou caixas de progresso por fase.
   rascunho — contagens idênticas, as 19 invariantes passando e a busca híbrida respondendo. **Nenhum
   reembedding é necessário do outro lado**, e nem GPU: a placa só serviu para embeddar o corpus, e o que
   roda em consulta é o embedding da pergunta, 23 ms, com queda automática para CPU.
-- **A próxima é a Fase 3 — interface web** ([plano-desenvolvimento.md](plano-desenvolvimento.md)), e ela
-  **está bloqueada pela decisão de LGPD** de §17 do plano da fase: é a primeira fase que expõe a busca sobre
-  campos com nome de pessoa a quem não é o desenvolvedor. Ela monta sobre os endpoints que a etapa 10
-  entregou, e recebe deles a âncora de JUR07 em campos mais o inteiro teor da seção com as fronteiras de
-  todos os chunks — que é exatamente o que ela precisa para destacar o trecho dentro do documento.
-  **Antes dela, e sem etapa marcada, há um trabalho com tamanho conhecido: a perna lexical custa 2,18 s dos
-  2,80 s da requisição.** É o gargalo, foi medido, e a lista de opções é a de §2.3 menos o teto de
-  candidatos, que a etapa 3 já mediu e descartou por custar recall.
+- ~~A Fase 3 está bloqueada pela decisão de LGPD~~ — **destravado em 2026-08-19, sem tomar a decisão no
+  lugar do dono**: a interface nasce em `127.0.0.1` e serve `robots.txt` com `Disallow: /`
+  ([D-039](DECISOES.md), P-8). O que a LGPD bloqueia é o `--host 0.0.0.0`, não a fase. A decisão continua
+  aberta e agora tem superfície: existe uma tela que faz busca full-text sobre nomes de pessoas.
+- ~~Etapas 1 a 5 da Fase 3 — a interface web~~ — concluídas em 2026-08-19 ([D-039](DECISOES.md)), e
+  **fecham a fase**. O esqueleto com a leitura única de query string, o destaque do próprio analisador, o
+  inteiro teor em janela, os filtros na tela com o vocabulário do corpus, e a medição fim a fim. Detalhe em
+  [§15 do plano da fase](plano-fase-3.md).
+- **A próxima é a Fase 4 — linhas de entendimento (JUR05, JUR06, JUR08)**
+  ([plano-desenvolvimento.md](plano-desenvolvimento.md)). É o **primeiro uso de LLM externo** no projeto, e
+  a primeira fase cujo custo não é só de máquina. Ela monta sobre duas coisas que já existem: a
+  Jurisprudência Selecionada no banco, que é semente e gabarito ao mesmo tempo
+  ([D-028](DECISOES.md)), e a busca híbrida servível, que é como uma linha de entendimento vai buscar os
+  acórdãos que a sustentam. **Ainda não tem plano de fase escrito** — é o primeiro passo.
+- **Antes dela, e sem etapa marcada, continua o trabalho com tamanho conhecido: a perna lexical.** 78% da
+  latência desde a etapa 10 da Fase 2, e agora com uma segunda razão para doer — a Fase 3 mediu que a
+  espera que uma pessoa sente é **p50 de 3,46 s e p95 de 7,70 s**, pior que o número da fase anterior. A
+  lista de opções é a de §2.3 da Fase 2 menos o teto de candidatos, já medido e descartado por custar
+  recall.
 
 ## Pendências abertas
 
+- **A espera que uma pessoa sente é pior do que a que a Fase 2 entregou como número: p50 de 3,46 s, p95 de
+  7,70 s e máximo de 21,88 s**, medidos na Fase 3 sobre enunciados do gabarito — o texto mais parecido com
+  o que alguém digitaria numa caixa de busca jurídica. Não contradiz os 2,80 s abaixo: é outro conjunto de
+  consultas, e a **cauda** é o achado. Um p50 de 3,5 s é ruim e sobrevivível; um p95 de 7,7 s com máximo de
+  22 s é uma tela que trava. A Fase 3 não conserta — declara, e o alvo continua sendo o item seguinte.
+- **A rotação de `DECISOES.md` está no gatilho.** O arquivo passou de 1.500 linhas com a entrada
+  [D-039](DECISOES.md); pela convenção de [CLAUDE.md](../CLAUDE.md), **a próxima entrada deve mover o bloco
+  mais antigo** para `docs/DECISOES-ARQUIVO-01.md` antes de ser acrescentada.
 - **A busca responde em 2,80 s e o orçamento de P-5 é 300 ms — nove vezes**, medido na etapa 10
   ([D-037](DECISOES.md)) sobre a requisição inteira, com e sem HTTP. **78% do tempo é a perna lexical**
   (2,18 s), com 22 mil candidatos de mediana chegando ao `ts_rank_cd`. Não é o índice vetorial (0,49 s),
